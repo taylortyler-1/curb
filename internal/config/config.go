@@ -3,6 +3,8 @@ package config
 import (
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"go.yaml.in/yaml/v4"
 )
@@ -144,6 +146,85 @@ func isMappingValueNull(node *yaml.Node, key string) bool {
 	return false
 }
 
+// Validate checks that the configuration contains a supported version, valid
+// layer definitions, and valid rule entries. It collects all problems into a
+// single readable error message.
+func (c *Config) Validate() error {
+	if c == nil {
+		return fmt.Errorf("invalid config: config is nil")
+	}
+
+	var errs []string
+
+	switch c.Version {
+	case 0:
+		errs = append(errs, "version is required and must be 1")
+	case 1:
+	default:
+		errs = append(errs, fmt.Sprintf("unsupported version %d (supported: 1)", c.Version))
+	}
+
+	if len(c.Layers) == 0 {
+		errs = append(errs, "layers must contain at least one entry")
+	}
+
+	seenNames := make(map[string]int, len(c.Layers))
+	for i, layer := range c.Layers {
+		name := strings.TrimSpace(layer.Name)
+		label := fmt.Sprintf("layers[%d]", i)
+		if name != "" {
+			label = fmt.Sprintf("layers[%d] (%q)", i, name)
+		}
+
+		if name == "" {
+			errs = append(errs, fmt.Sprintf("%s: name is required", label))
+		} else if prev, exists := seenNames[name]; exists {
+			errs = append(errs, fmt.Sprintf("%s: duplicate layer name %q (first defined at layers[%d])", label, name, prev))
+		} else {
+			seenNames[name] = i
+		}
+
+		if strings.TrimSpace(layer.Path) == "" {
+			errs = append(errs, fmt.Sprintf("%s: path is required", label))
+		}
+
+		for j, imp := range layer.ForbidImports.Imports {
+			if strings.TrimSpace(imp) == "" {
+				errs = append(errs, fmt.Sprintf("%s: forbid_imports[%d] must not be empty", label, j))
+			}
+		}
+
+		for j, imp := range layer.AllowImports.Imports {
+			trimmed := strings.TrimSpace(imp)
+			if trimmed == "" {
+				errs = append(errs, fmt.Sprintf("%s: allow_imports[%d] must not be empty", label, j))
+				continue
+			}
+			normalized := strings.TrimSuffix(trimmed, "/...")
+			normalized = strings.TrimSuffix(normalized, "/")
+			if normalized == "" || normalized == "..." {
+				errs = append(errs, fmt.Sprintf("%s: allow_imports[%d] %q is not a valid import pattern", label, j, imp))
+			}
+		}
+
+		for j, pattern := range layer.RequireFiles.Files {
+			if strings.TrimSpace(pattern) == "" {
+				errs = append(errs, fmt.Sprintf("%s: require_files[%d] must not be empty", label, j))
+				continue
+			}
+			if _, err := filepath.Match(pattern, ""); err != nil {
+				errs = append(errs, fmt.Sprintf("%s: require_files[%d] %q is not a valid glob pattern: %v", label, j, pattern, err))
+			}
+		}
+	}
+
+	if len(errs) > 0 {
+		return fmt.Errorf("invalid config:\n  - %s", strings.Join(errs, "\n  - "))
+	}
+
+	return nil
+}
+
 func Load(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -151,8 +232,12 @@ func Load(path string) (*Config, error) {
 	}
 
 	var cfg Config
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
-		return nil, err
+	if err := yaml.Load(data, &cfg, yaml.WithKnownFields()); err != nil {
+		return nil, fmt.Errorf("parsing %s: %w", path, err)
+	}
+
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 
 	return &cfg, nil
