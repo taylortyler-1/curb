@@ -1,8 +1,10 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 
 	"github.com/taylortyler-1/curb/internal/config"
@@ -11,70 +13,103 @@ import (
 )
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "init" {
-		runInit(os.Args[2:])
-		return
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "init":
+			runInit(os.Args[2:])
+			return
+		case "validate":
+			os.Exit(runValidate(os.Args[2:], os.Stdout, os.Stderr))
+		case "check":
+			os.Exit(runCheck(os.Args[2:], os.Stderr))
+		}
 	}
 
-	if len(os.Args) > 1 && os.Args[1] == "check" {
-		runCheck(os.Args[2:])
-		return
-	}
-
-	runCheck(os.Args[1:])
+	os.Exit(runCheck(os.Args[1:], os.Stderr))
 }
 
-func runCheck(args []string) {
-	fs := flag.NewFlagSet("check", flag.ExitOnError)
+func runValidate(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("validate", flag.ContinueOnError)
+	fs.SetOutput(stderr)
 	configPath := fs.String("config", "curb.yaml", "path to curb configuration file")
-	exitCode := fs.Int("exit-code", 1, "exit code when violations are found (use 2 for Claude Code hooks)")
-	_ = fs.Parse(args)
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
 
 	cfg, err := config.Load(*configPath)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "curb: failed to load config: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "curb validate: %v\n", err)
+		return 1
+	}
+
+	label := "layers"
+	if len(cfg.Layers) == 1 {
+		label = "layer"
+	}
+	fmt.Fprintf(stdout, "curb: %s is valid (%d %s)\n", *configPath, len(cfg.Layers), label)
+	return 0
+}
+
+func runCheck(args []string, stderr io.Writer) int {
+	fs := flag.NewFlagSet("check", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	configPath := fs.String("config", "curb.yaml", "path to curb configuration file")
+	exitCode := fs.Int("exit-code", 1, "exit code when violations are found (use 2 for Claude Code hooks)")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+
+	cfg, err := config.Load(*configPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "curb: failed to load config: %v\n", err)
+		return 1
 	}
 
 	forbidViolations, err := rules.CheckForbidImports(cfg)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "curb: error checking forbidden imports: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "curb: error checking forbidden imports: %v\n", err)
+		return 1
 	}
 
 	allowViolations, err := rules.CheckAllowImports(cfg)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "curb: error checking allowed imports: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "curb: error checking allowed imports: %v\n", err)
+		return 1
 	}
 
 	fileViolations, err := rules.CheckRequireFiles(cfg)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "curb: error checking required files: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "curb: error checking required files: %v\n", err)
+		return 1
 	}
 
 	violations := append(forbidViolations, allowViolations...)
 	violations = append(violations, fileViolations...)
 	if len(violations) == 0 {
-		os.Exit(0)
+		return 0
 	}
 
 	for _, v := range violations {
 		switch v.Rule {
 		case "require_files":
-			fmt.Fprintf(os.Stderr, "%s: [%s] missing required file %q\n", v.File, v.Layer, v.MissingFile)
+			fmt.Fprintf(stderr, "%s: [%s] missing required file %q\n", v.File, v.Layer, v.MissingFile)
 		case "allow_imports":
-			fmt.Fprintf(os.Stderr, "%s:%d:%d: [%s] import %q is not in allow_imports\n", v.File, v.Line, v.Col, v.Layer, v.Import)
+			fmt.Fprintf(stderr, "%s:%d:%d: [%s] import %q is not in allow_imports\n", v.File, v.Line, v.Col, v.Layer, v.Import)
 		default:
-			fmt.Fprintf(os.Stderr, "%s:%d:%d: [%s] forbidden import %q\n", v.File, v.Line, v.Col, v.Layer, v.Import)
+			fmt.Fprintf(stderr, "%s:%d:%d: [%s] forbidden import %q\n", v.File, v.Line, v.Col, v.Layer, v.Import)
 		}
 		if v.FixHint != "" {
-			fmt.Fprintf(os.Stderr, "  Fix: %s\n", v.FixHint)
+			fmt.Fprintf(stderr, "  Fix: %s\n", v.FixHint)
 		}
 	}
 
-	os.Exit(*exitCode)
+	return *exitCode
 }
 
 func runInit(args []string) {
