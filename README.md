@@ -41,6 +41,27 @@ Flags:
 - `--config` — Path to the configuration file (default: `curb.yaml`)
 - `--exit-code` — Exit code to return when violations are found (default: `1`; use `2` for Claude Code hooks)
 
+### `curb validate`
+
+Parses and validates your `curb.yaml` without running any repository checks. Validation also runs automatically on every `curb check`.
+
+What it checks:
+
+- Valid YAML syntax, exactly one document, no duplicate keys, and no unknown fields.
+- Supported `version` (`1`).
+- At least one layer, with required non-empty `name` and `path` and no duplicate layer names.
+- Non-empty `forbid_imports` / `allow_imports` entries (and valid `allow_imports` patterns).
+- Non-empty, syntactically valid `require_files` glob patterns.
+
+What to expect:
+
+- **Valid config:** prints `curb: <path> is valid (<n> layer(s))` to `stdout` and exits with code `0`.
+- **Invalid or missing config:** prints all validation errors to `stderr` and exits with code `1`.
+
+Flags:
+
+- `--config` — Path to the configuration file (default: `curb.yaml`)
+
 ## Rules
 
 Each entry under `layers` in `curb.yaml` has a `name`, a `path`, an optional layer-level `fix_hint`, and one or more of the rules below. If a layer's `path` does not exist yet, curb skips it instead of failing.
