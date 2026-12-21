@@ -8,6 +8,21 @@ violation, it prints a clear, agent-ready message (with an optional
 Built for Claude Code Stop hooks today and pre-commit or CI gates
 alongside them.
 
+## Installation
+
+Add `curb` to a Go module as a tool dependency (Go 1.24+):
+
+```sh
+go get -tool github.com/taylortyler-1/curb@latest
+go tool curb --help
+```
+
+Or install it globally with `go install`:
+
+```sh
+go install github.com/taylortyler-1/curb@latest
+```
+
 ## Commands
 
 ### `curb init`
@@ -67,6 +82,10 @@ Flags:
 
 - `--config` — Path to the configuration file (default: `curb.yaml`)
 
+### `curb version`
+
+Prints the installed `curb` version (and commit/build timestamp when available). Also accepts `--version` or `-version`.
+
 ## Pre-commit Hook
 
 To block commits that violate your architecture rules while keeping checks fast, install a `.git/hooks/pre-commit` script using `--staged`:
@@ -88,7 +107,7 @@ Make it executable:
 chmod +x .git/hooks/pre-commit
 ```
 
-If you run `curb` via Go rather than an installed binary, replace the last line with `go tool curb check --staged --config curb.yaml` (or `go run ./cmd/curb check --staged --config curb.yaml` inside this repo).
+If you run `curb` via Go rather than an installed binary, replace the last line with `go tool curb check --staged --config curb.yaml` (or `go run . check --staged --config curb.yaml` inside this repo).
 
 ## Rules
 
