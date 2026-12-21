@@ -62,6 +62,9 @@ func writeFile(path string, content []byte, perm os.FileMode, force bool) (bool,
 	if err := os.WriteFile(path, content, perm); err != nil {
 		return false, err
 	}
+	if err := os.Chmod(path, perm); err != nil {
+		return false, err
+	}
 
 	return true, nil
 }
