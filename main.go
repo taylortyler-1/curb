@@ -23,21 +23,69 @@ var (
 )
 
 func main() {
-	if len(os.Args) > 1 {
-		switch os.Args[1] {
-		case "init":
-			runInit(os.Args[2:])
-			return
-		case "validate":
-			os.Exit(runValidate(os.Args[2:], os.Stdout, os.Stderr))
-		case "check":
-			os.Exit(runCheck(os.Args[2:], os.Stderr))
-		case "version", "--version", "-version":
-			os.Exit(runVersion(os.Stdout))
-		}
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		return runCheck(nil, stderr)
 	}
 
-	os.Exit(runCheck(os.Args[1:], os.Stderr))
+	switch args[0] {
+	case "help", "-h", "--help", "-help":
+		if args[0] == "help" && len(args) > 1 {
+			switch args[1] {
+			case "check":
+				return runCheck([]string{"--help"}, stderr)
+			case "init":
+				return runInit([]string{"--help"}, stdout, stderr)
+			case "validate":
+				return runValidate([]string{"--help"}, stdout, stderr)
+			case "version":
+				fmt.Fprintln(stdout, "Usage: curb version\n\nPrint curb version information.")
+				return 0
+			default:
+				fmt.Fprintf(stderr, "curb: unknown command %q\nRun 'curb --help' for usage.\n", args[1])
+				return 2
+			}
+		}
+		printUsage(stdout)
+		return 0
+	case "init":
+		return runInit(args[1:], stdout, stderr)
+	case "validate":
+		return runValidate(args[1:], stdout, stderr)
+	case "check":
+		return runCheck(args[1:], stderr)
+	case "version", "--version", "-version":
+		if len(args) > 1 {
+			fmt.Fprintf(stderr, "curb version: unexpected arguments: %s\n", strings.Join(args[1:], " "))
+			return 2
+		}
+		return runVersion(stdout)
+	default:
+		if strings.HasPrefix(args[0], "-") {
+			return runCheck(args, stderr)
+		}
+		fmt.Fprintf(stderr, "curb: unknown command %q\nRun 'curb --help' for usage.\n", args[0])
+		return 2
+	}
+}
+
+func printUsage(w io.Writer) {
+	fmt.Fprint(w, `curb enforces Go architecture boundaries defined in curb.yaml.
+
+Usage:
+  curb [command] [flags]
+
+Commands:
+  check      Run configured architecture rules (default)
+  init       Create starter curb.yaml and Stop hook script
+  validate   Validate curb.yaml without running checks
+  version    Print version information
+
+Run 'curb <command> --help' for command-specific flags.
+`)
 }
 
 func runVersion(stdout io.Writer) int {
@@ -96,6 +144,10 @@ func runValidate(args []string, stdout, stderr io.Writer) int {
 		}
 		return 2
 	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "curb validate: unexpected arguments: %s\n", strings.Join(fs.Args(), " "))
+		return 2
+	}
 
 	cfg, err := config.Load(*configPath)
 	if err != nil {
@@ -123,6 +175,10 @@ func runCheck(args []string, stderr io.Writer) int {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "curb check: unexpected arguments: %s\n", strings.Join(fs.Args(), " "))
 		return 2
 	}
 
@@ -236,36 +292,46 @@ func splitFilesFlag(raw string) []string {
 	return files
 }
 
-func runInit(args []string) {
-	fs := flag.NewFlagSet("init", flag.ExitOnError)
+func runInit(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("init", flag.ContinueOnError)
+	fs.SetOutput(stderr)
 	configPath := fs.String("config", "curb.yaml", "path to write starter curb config")
 	scriptPath := fs.String("script", "scripts/curb-stop-hook.sh", "path to write Stop hook script")
 	force := fs.Bool("force", false, "overwrite existing files")
-	_ = fs.Parse(args)
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "curb init: unexpected arguments: %s\n", strings.Join(fs.Args(), " "))
+		return 2
+	}
 
 	created, err := scaffold.WriteConfig(*configPath, *force)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "curb init: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "curb init: %v\n", err)
+		return 1
 	}
 	if created {
-		fmt.Printf("curb: created %s\n", *configPath)
+		fmt.Fprintf(stdout, "curb: created %s\n", *configPath)
 	} else {
-		fmt.Printf("curb: %s already exists, skipping\n", *configPath)
+		fmt.Fprintf(stdout, "curb: %s already exists, skipping\n", *configPath)
 	}
 
 	created, err = scaffold.WriteHookScript(*scriptPath, *force)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "curb init: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "curb init: %v\n", err)
+		return 1
 	}
 	if created {
-		fmt.Printf("curb: created %s\n", *scriptPath)
+		fmt.Fprintf(stdout, "curb: created %s\n", *scriptPath)
 	} else {
-		fmt.Printf("curb: %s already exists, skipping\n", *scriptPath)
+		fmt.Fprintf(stdout, "curb: %s already exists, skipping\n", *scriptPath)
 	}
 
-	fmt.Printf(`
+	fmt.Fprintf(stdout, `
 Next step: wire the Stop hook into your agent config.
 
 Claude Code (.claude/settings.json):
@@ -284,4 +350,5 @@ Claude Code (.claude/settings.json):
   }
 }
 `, *scriptPath)
+	return 0
 }

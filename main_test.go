@@ -318,3 +318,69 @@ func TestRunVersion(t *testing.T) {
 		t.Fatalf("unexpected version output: %q", stdout.String())
 	}
 }
+
+func TestRunDispatch(t *testing.T) {
+	for _, helpArg := range []string{"--help", "-h", "-help", "help"} {
+		t.Run("top-level "+helpArg, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if code := run([]string{helpArg}, &stdout, &stderr); code != 0 {
+				t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, stderr.String())
+			}
+			if stderr.Len() != 0 {
+				t.Fatalf("expected empty stderr, got %q", stderr.String())
+			}
+			out := stdout.String()
+			for _, cmd := range []string{"check", "init", "validate", "version"} {
+				if !strings.Contains(out, cmd) {
+					t.Errorf("usage missing command %q:\n%s", cmd, out)
+				}
+			}
+		})
+	}
+
+	t.Run("help subcommand prints subcommand flags", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if code := run([]string{"help", "check"}, &stdout, &stderr); code != 0 {
+			t.Fatalf("exit code = %d, want 0", code)
+		}
+		if !strings.Contains(stderr.String(), "Usage of check:") {
+			t.Fatalf("unexpected stderr: %q", stderr.String())
+		}
+	})
+
+	t.Run("unknown command exits with code 2", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if code := run([]string{"vlaidate"}, &stdout, &stderr); code != 2 {
+			t.Fatalf("exit code = %d, want 2", code)
+		}
+		if !strings.Contains(stderr.String(), `unknown command "vlaidate"`) {
+			t.Fatalf("unexpected stderr: %q", stderr.String())
+		}
+	})
+
+	t.Run("unexpected positional arguments rejected by subcommands", func(t *testing.T) {
+		cases := [][]string{
+			{"check", "extra"},
+			{"validate", "extra"},
+			{"init", "extra"},
+			{"version", "extra"},
+			{"--config", "curb.yaml", "extra"},
+		}
+		for _, args := range cases {
+			var stdout, stderr bytes.Buffer
+			if code := run(args, &stdout, &stderr); code != 2 {
+				t.Errorf("run(%v): exit code = %d, want 2", args, code)
+			}
+			if !strings.Contains(stderr.String(), "unexpected arguments") {
+				t.Errorf("run(%v): unexpected stderr: %q", args, stderr.String())
+			}
+		}
+	})
+
+	t.Run("default check accepts top-level flags", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if code := run([]string{"--config", "curb.yaml"}, &stdout, &stderr); code != 0 {
+			t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, stderr.String())
+		}
+	})
+}
