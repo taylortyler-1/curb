@@ -61,6 +61,10 @@ layers:
         - os
         - path/filepath
       fix_hint: "Keep internal/scaffold minimal: only errors, os, and path/filepath are allowed."
+    require_files:
+      files:
+        - "*_test.go"
+      fix_hint: "Every package under internal/scaffold must have unit tests (*_test.go)."
 
   - name: cli
     path: cmd/curb
