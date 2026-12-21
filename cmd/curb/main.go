@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/taylortyler-1/curb/internal/config"
+	"github.com/taylortyler-1/curb/internal/git"
 	"github.com/taylortyler-1/curb/internal/rules"
 	"github.com/taylortyler-1/curb/internal/scaffold"
 )
@@ -58,6 +60,9 @@ func runCheck(args []string, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	configPath := fs.String("config", "curb.yaml", "path to curb configuration file")
 	exitCode := fs.Int("exit-code", 1, "exit code when violations are found (use 2 for Claude Code hooks)")
+	filesFlag := fs.String("files", "", "comma-separated list of file paths to check instead of walking the repo")
+	staged := fs.Bool("staged", false, "check only staged files (git diff --cached)")
+	changed := fs.Bool("changed", false, "check changed files (staged, unstaged vs HEAD, and untracked)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -65,25 +70,76 @@ func runCheck(args []string, stderr io.Writer) int {
 		return 2
 	}
 
+	hasFilesFlag := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "files" {
+			hasFilesFlag = true
+		}
+	})
+
 	cfg, err := config.Load(*configPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "curb: failed to load config: %v\n", err)
 		return 1
 	}
 
-	forbidViolations, err := rules.CheckForbidImports(cfg)
+	filterActive := hasFilesFlag || *staged || *changed
+	var targetFiles []string
+	if filterActive {
+		if hasFilesFlag {
+			targetFiles = append(targetFiles, splitFilesFlag(*filesFlag)...)
+		}
+		if *staged {
+			stagedFiles, err := git.StagedFiles()
+			if err != nil {
+				fmt.Fprintf(stderr, "curb: failed to list staged files: %v\n", err)
+				return 1
+			}
+			targetFiles = append(targetFiles, stagedFiles...)
+		}
+		if *changed {
+			changedFiles, err := git.ChangedFiles()
+			if err != nil {
+				fmt.Fprintf(stderr, "curb: failed to list changed files: %v\n", err)
+				return 1
+			}
+			targetFiles = append(targetFiles, changedFiles...)
+		}
+		if len(targetFiles) == 0 {
+			return 0
+		}
+	}
+
+	var (
+		forbidViolations []rules.Violation
+		allowViolations  []rules.Violation
+		fileViolations   []rules.Violation
+	)
+	if filterActive {
+		forbidViolations, err = rules.CheckForbidImportsForFiles(cfg, targetFiles)
+	} else {
+		forbidViolations, err = rules.CheckForbidImports(cfg)
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "curb: error checking forbidden imports: %v\n", err)
 		return 1
 	}
 
-	allowViolations, err := rules.CheckAllowImports(cfg)
+	if filterActive {
+		allowViolations, err = rules.CheckAllowImportsForFiles(cfg, targetFiles)
+	} else {
+		allowViolations, err = rules.CheckAllowImports(cfg)
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "curb: error checking allowed imports: %v\n", err)
 		return 1
 	}
 
-	fileViolations, err := rules.CheckRequireFiles(cfg)
+	if filterActive {
+		fileViolations, err = rules.CheckRequireFilesForFiles(cfg, targetFiles)
+	} else {
+		fileViolations, err = rules.CheckRequireFiles(cfg)
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "curb: error checking required files: %v\n", err)
 		return 1
@@ -110,6 +166,16 @@ func runCheck(args []string, stderr io.Writer) int {
 	}
 
 	return *exitCode
+}
+
+func splitFilesFlag(raw string) []string {
+	var files []string
+	for _, part := range strings.Split(raw, ",") {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			files = append(files, trimmed)
+		}
+	}
+	return files
 }
 
 func runInit(args []string) {
