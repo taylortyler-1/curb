@@ -1,8 +1,99 @@
 # Curb
 
 curb is a lightweight Go CLI that keeps AI coding agents from driving
-off your architecture's rails. Define your layer boundaries and 
-`fix_hint` instructions in `curb.yaml`, and curb flags violations
-using go/parser and produces an agent-ready `Fix:` output on 
-stderr. Built for Stop hooks today and pre-commit or CI gates
+off your architecture's rails. Define your layer boundaries, required
+files, and `fix_hint` instructions in `curb.yaml`. When curb finds a
+violation, it prints a clear, agent-ready message (with an optional
+`Fix:` hint) to `stderr` so an agent or CI check knows what to fix.
+Built for Claude Code Stop hooks today and pre-commit or CI gates
 alongside them.
+
+## Commands
+
+### `curb init`
+
+Sets up curb in a repository in one step:
+
+- Creates a starter `curb.yaml` if one does not already exist.
+- Creates an executable Stop hook script at `scripts/curb-stop-hook.sh` if one does not already exist.
+- Prints a copy-pasteable JSON snippet showing how to wire the hook into Claude Code (`.claude/settings.json`).
+
+Existing files are left alone unless you pass `--force`.
+
+Flags:
+
+- `--config` — Path for the starter config file (default: `curb.yaml`)
+- `--script` — Path for the Stop hook script (default: `scripts/curb-stop-hook.sh`)
+- `--force` — Overwrite existing files if they already exist (default: `false`)
+
+### `curb check`
+
+Reads your `curb.yaml` and runs all configured rules across your layers. `check` is also the default command, so running `curb` with no subcommand does the same thing.
+
+What to expect:
+
+- **No violations:** prints nothing and exits with code `0`.
+- **Violations found:** prints each violation (and its `Fix:` hint, if set) to `stderr` and exits with the `--exit-code` value.
+- **Config or rule error:** prints the error to `stderr` and exits with code `1`.
+
+Flags:
+
+- `--config` — Path to the configuration file (default: `curb.yaml`)
+- `--exit-code` — Exit code to return when violations are found (default: `1`; use `2` for Claude Code hooks)
+
+## Rules
+
+Each entry under `layers` in `curb.yaml` has a `name`, a `path`, an optional `fix_hint`, and one or both of the rules below. If a layer's `path` does not exist yet, curb skips it instead of failing.
+
+### `forbid_imports`
+
+Stops packages in a layer from importing packages they should not depend on.
+
+- Walks `.go` files under the layer's `path`, skipping `*_test.go` files.
+- Parses only the `import` block of each file (`go/parser` in imports-only mode), so it stays fast.
+- Flags an import if it matches a forbidden entry directly (e.g., `net/http`), as a subpackage (e.g., `net/http/httptest`), or as a path segment inside a longer import path (e.g., `internal/rules` inside `github.com/you/app/internal/rules`).
+
+Example output:
+
+```text
+internal/domain/user.go:4:2: [domain] forbidden import "database/sql"
+  Fix: Keep transport and database details out of internal/domain. Move them to internal/handlers or internal/store.
+```
+
+### `require_files`
+
+Checks that every Go package directory under a layer contains the files you expect—great for enforcing directory layout guardrails (like requiring a `doc.go` or test file in every package).
+
+- Accepts exact filenames (like `doc.go`) or glob patterns (like `*_test.go`).
+- Does zero AST parsing—it only reads directory listings.
+- Checks the layer's `path` itself if it contains `.go` files, plus any subdirectory that contains `.go` files.
+- Skips directories with no `.go` files, as well as subdirectories named `testdata`, `vendor`, or starting with `.` or `_`.
+- Only counts actual files (a subdirectory with a matching name does not satisfy the rule).
+- Reports an error if a pattern is empty/invalid or if the layer's `path` points to a file instead of a directory.
+
+Example output:
+
+```text
+internal/features/billing: [features] missing required file "*_test.go"
+  Fix: Add doc.go and unit tests to every package under internal/features.
+```
+
+## Example `curb.yaml`
+
+```yaml
+version: 1
+layers:
+  - name: domain
+    path: internal/domain
+    forbid_imports:
+      - database/sql
+      - net/http
+    fix_hint: "Keep transport and database details out of internal/domain. Move them to internal/handlers or internal/store."
+
+  - name: features
+    path: internal/features
+    require_files:
+      - doc.go
+      - "*_test.go"
+    fix_hint: "Add doc.go and unit tests to every package under internal/features."
+```
