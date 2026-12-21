@@ -268,18 +268,20 @@ func TestCheckRequireFiles(t *testing.T) {
 }
 
 func TestCheckAllowImports(t *testing.T) {
-	t.Run("allows exact, subpackage, and ellipsis matches", func(t *testing.T) {
+	t.Run("allows exact matches and ellipsis subpackage trees", func(t *testing.T) {
 		root := t.TempDir()
 		writeTestFile(t, filepath.Join(root, "domain.go"), `package domain
 
 import (
 	"context"
 	"encoding/json"
+	"github.com/example/app/internal/domain"
 	"github.com/example/app/internal/domain/user"
 )
 
 var _ = context.Background
 var _ = json.Marshal
+var _ = domain.ID
 var _ = user.ID
 `)
 
@@ -309,14 +311,17 @@ var _ = user.ID
 		}
 	})
 
-	t.Run("flags imports outside allowlist and skips tests", func(t *testing.T) {
+	t.Run("flags subpackages without ellipsis and other non-matching imports while skipping tests", func(t *testing.T) {
 		root := t.TempDir()
 		writeTestFile(t, filepath.Join(root, "service.go"), `package domain
 
 import (
 	"context"
 	"database/sql"
+	"os"
+	"os/exec"
 	"github.com/evil/context/exec"
+	"github.com/example/app/internal/domainextra"
 	"contextextra"
 )
 `)
@@ -332,8 +337,12 @@ import "testing"
 					Name: "domain",
 					Path: root,
 					AllowImports: config.ImportRule{
-						Imports: []string{"context"},
-						FixHint: "Only context is allowed.",
+						Imports: []string{
+							"context",
+							"os",
+							"github.com/example/app/internal/domain/...",
+						},
+						FixHint: "Only approved packages are allowed.",
 					},
 					FixHint: "Layer fallback.",
 				},
@@ -344,15 +353,21 @@ import "testing"
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if len(violations) != 3 {
-			t.Fatalf("expected 3 violations, got %d: %+v", len(violations), violations)
+		wantImports := []string{
+			"database/sql",
+			"os/exec",
+			"github.com/evil/context/exec",
+			"github.com/example/app/internal/domainextra",
+			"contextextra",
+		}
+		if len(violations) != len(wantImports) {
+			t.Fatalf("expected %d violations, got %d: %+v", len(wantImports), len(violations), violations)
 		}
 
-		wantImports := []string{"database/sql", "github.com/evil/context/exec", "contextextra"}
 		for i, wantImp := range wantImports {
 			v := violations[i]
-			if v.Rule != "allow_imports" || v.Import != wantImp || v.FixHint != "Only context is allowed." || v.Layer != "domain" {
-				t.Errorf("violation[%d] = %+v, want rule=allow_imports import=%q fix_hint=%q", i, v, wantImp, "Only context is allowed.")
+			if v.Rule != "allow_imports" || v.Import != wantImp || v.FixHint != "Only approved packages are allowed." || v.Layer != "domain" {
+				t.Errorf("violation[%d] = %+v, want rule=allow_imports import=%q fix_hint=%q", i, v, wantImp, "Only approved packages are allowed.")
 			}
 		}
 	})
