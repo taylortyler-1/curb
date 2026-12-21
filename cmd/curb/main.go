@@ -36,9 +36,15 @@ func runCheck(args []string) {
 		os.Exit(1)
 	}
 
-	importViolations, err := rules.CheckForbidImports(cfg)
+	forbidViolations, err := rules.CheckForbidImports(cfg)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "curb: error checking imports: %v\n", err)
+		fmt.Fprintf(os.Stderr, "curb: error checking forbidden imports: %v\n", err)
+		os.Exit(1)
+	}
+
+	allowViolations, err := rules.CheckAllowImports(cfg)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "curb: error checking allowed imports: %v\n", err)
 		os.Exit(1)
 	}
 
@@ -48,15 +54,19 @@ func runCheck(args []string) {
 		os.Exit(1)
 	}
 
-	violations := append(importViolations, fileViolations...)
+	violations := append(forbidViolations, allowViolations...)
+	violations = append(violations, fileViolations...)
 	if len(violations) == 0 {
 		os.Exit(0)
 	}
 
 	for _, v := range violations {
-		if v.Rule == "require_files" {
+		switch v.Rule {
+		case "require_files":
 			fmt.Fprintf(os.Stderr, "%s: [%s] missing required file %q\n", v.File, v.Layer, v.MissingFile)
-		} else {
+		case "allow_imports":
+			fmt.Fprintf(os.Stderr, "%s:%d:%d: [%s] import %q is not in allow_imports\n", v.File, v.Line, v.Col, v.Layer, v.Import)
+		default:
 			fmt.Fprintf(os.Stderr, "%s:%d:%d: [%s] forbidden import %q\n", v.File, v.Line, v.Col, v.Layer, v.Import)
 		}
 		if v.FixHint != "" {
