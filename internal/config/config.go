@@ -15,6 +15,7 @@ type Layer struct {
 	Name          string   `yaml:"name"`
 	Path          string   `yaml:"path"`
 	ForbidImports []string `yaml:"forbid_imports"`
+	RequireFiles  []string `yaml:"require_files"`
 	FixHint       string   `yaml:"fix_hint"`
 }
 
