@@ -1,0 +1,7 @@
+# Build & release artifacts
+/curb
+dist/
+
+# Coverage files
+coverage.out
+*.coverprofile

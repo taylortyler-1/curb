@@ -1,0 +1,96 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+version: 2
+
+project_name: curb
+
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - id: curb
+    main: .
+    binary: curb
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X main.version={{.Version}}
+      - -X main.commit={{.ShortCommit}}
+      - -X main.date={{.Date}}
+
+archives:
+  - id: curb
+    ids:
+      - curb
+    formats:
+      - tar.gz
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+
+checksum:
+  name_template: "checksums.txt"
+  algorithm: sha256
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-next"
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"
+      - Merge pull request
+      - Merge branch
+
+release:
+  footer: |
+    ### Install via Go
+
+    Add to your project as a Go tool (Go 1.24+):
+
+    ```sh
+    go get -tool github.com/taylortyler-1/curb@{{ .Tag }}
+    go tool curb --help
+    ```
+
+    Or install globally:
+
+    ```sh
+    go install github.com/taylortyler-1/curb@{{ .Tag }}
+    ```
+
+# Expand to Homebrew when ready by creating a `homebrew-tap` repo,
+# adding a `HOMEBREW_TAP_GITHUB_TOKEN` secret to GitHub Actions, and
+# uncommenting the block below:
+#
+# homebrew_casks:
+#   - name: curb
+#     ids:
+#       - curb
+#     repository:
+#       owner: taylortyler-1
+#       name: homebrew-tap
+#       token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+#     homepage: "https://github.com/taylortyler-1/curb"
+#     description: "Lightweight Go CLI that enforces architecture boundaries for AI coding agents and CI."
+#     hooks:
+#       post:
+#         install: |
+#           if OS.mac?
+#             system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{staged_path}/curb"]
+#           end
