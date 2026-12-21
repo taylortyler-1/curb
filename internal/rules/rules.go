@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"errors"
 	"fmt"
 	"go/parser"
 	"go/token"
@@ -14,12 +15,14 @@ import (
 )
 
 type Violation struct {
-	File    string
-	Line    int
-	Col     int
-	Layer   string
-	Import  string
-	FixHint string
+	File        string
+	Line        int
+	Col         int
+	Layer       string
+	Rule        string
+	Import      string
+	MissingFile string
+	FixHint     string
 }
 
 func CheckForbidImports(cfg *config.Config) ([]Violation, error) {
@@ -64,6 +67,7 @@ func CheckForbidImports(cfg *config.Config) ([]Violation, error) {
 						Line:    pos.Line,
 						Col:     pos.Column,
 						Layer:   layer.Name,
+						Rule:    "forbid_imports",
 						Import:  impPath,
 						FixHint: layer.FixHint,
 					})
@@ -91,4 +95,114 @@ func isForbidden(impPath string, forbidden []string) bool {
 		}
 	}
 	return false
+}
+
+// CheckRequireFiles checks that every Go package directory under each layer
+// contains files matching all configured require_files names or glob patterns.
+// It inspects directory entries only and performs no AST parsing.
+func CheckRequireFiles(cfg *config.Config) ([]Violation, error) {
+	var violations []Violation
+
+	for _, layer := range cfg.Layers {
+		if len(layer.RequireFiles) == 0 {
+			continue
+		}
+
+		for _, pattern := range layer.RequireFiles {
+			if strings.TrimSpace(pattern) == "" {
+				return nil, fmt.Errorf("layer %q has empty require_files pattern", layer.Name)
+			}
+			if _, err := filepath.Match(pattern, ""); err != nil {
+				return nil, fmt.Errorf("layer %q invalid require_files pattern %q: %w", layer.Name, pattern, err)
+			}
+		}
+
+		root := filepath.Clean(layer.Path)
+		info, err := os.Stat(root)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !info.IsDir() {
+			return nil, fmt.Errorf("layer %q path %q is not a directory", layer.Name, layer.Path)
+		}
+
+		err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if !d.IsDir() {
+				return nil
+			}
+			if path != root && shouldSkipDir(d.Name()) {
+				return filepath.SkipDir
+			}
+
+			entries, err := os.ReadDir(path)
+			if err != nil {
+				return err
+			}
+
+			var files []string
+			hasGoFile := false
+			for _, entry := range entries {
+				if entry.IsDir() {
+					continue
+				}
+				name := entry.Name()
+				files = append(files, name)
+				if strings.HasSuffix(name, ".go") {
+					hasGoFile = true
+				}
+			}
+			if !hasGoFile {
+				return nil
+			}
+
+			for _, pattern := range layer.RequireFiles {
+				matched, err := hasMatchingFile(files, pattern)
+				if err != nil {
+					return fmt.Errorf("layer %q matching %q in %s: %w", layer.Name, pattern, path, err)
+				}
+				if !matched {
+					violations = append(violations, Violation{
+						File:        filepath.ToSlash(path),
+						Layer:       layer.Name,
+						Rule:        "require_files",
+						MissingFile: pattern,
+						FixHint:     layer.FixHint,
+					})
+				}
+			}
+
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	return violations, nil
+}
+
+func shouldSkipDir(name string) bool {
+	return name == "testdata" ||
+		name == "vendor" ||
+		strings.HasPrefix(name, ".") ||
+		strings.HasPrefix(name, "_")
+}
+
+func hasMatchingFile(files []string, pattern string) (bool, error) {
+	for _, f := range files {
+		ok, err := filepath.Match(pattern, f)
+		if err != nil {
+			return false, err
+		}
+		if ok {
+			return true, nil
+		}
+	}
+	return false, nil
 }
