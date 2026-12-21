@@ -60,7 +60,8 @@ func CheckForbidImports(cfg *config.Config) ([]Violation, error) {
 
 // CheckAllowImports checks that every non-test Go file under each layer with
 // an active allow_imports rule only imports packages matching the allowlist.
-// Matching is strict exact or subpackage prefix (never path-segment matching).
+// Entries match exact import paths unless suffixed with "/...", which matches
+// the package and all of its subpackages.
 func CheckAllowImports(cfg *config.Config) ([]Violation, error) {
 	var violations []Violation
 	fset := token.NewFileSet()
@@ -142,12 +143,17 @@ func isForbidden(impPath string, forbidden []string) bool {
 func isAllowed(impPath string, allowed []string) bool {
 	for _, a := range allowed {
 		a = strings.TrimSpace(a)
-		a = strings.TrimSuffix(a, "/...")
-		a = strings.TrimSuffix(a, "/")
 		if a == "" {
 			continue
 		}
-		if impPath == a || strings.HasPrefix(impPath, a+"/") {
+		if base, ok := strings.CutSuffix(a, "/..."); ok {
+			base = strings.TrimSuffix(base, "/")
+			if base != "" && (impPath == base || strings.HasPrefix(impPath, base+"/")) {
+				return true
+			}
+			continue
+		}
+		if impPath == strings.TrimSuffix(a, "/") {
 			return true
 		}
 	}
