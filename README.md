@@ -43,7 +43,12 @@ Flags:
 
 ## Rules
 
-Each entry under `layers` in `curb.yaml` has a `name`, a `path`, an optional `fix_hint`, and one or both of the rules below. If a layer's `path` does not exist yet, curb skips it instead of failing.
+Each entry under `layers` in `curb.yaml` has a `name`, a `path`, an optional layer-level `fix_hint`, and one or more of the rules below. If a layer's `path` does not exist yet, curb skips it instead of failing.
+
+Every rule supports two YAML forms:
+
+- **Shorthand list** (inherits the layer's `fix_hint`)
+- **Per-rule mapping** with rule-specific fields (`imports` for import rules, `files` for `require_files`, and an optional per-rule `fix_hint` that overrides the layer-level `fix_hint`)
 
 ### `forbid_imports`
 
@@ -58,6 +63,22 @@ Example output:
 ```text
 internal/domain/user.go:4:2: [domain] forbidden import "database/sql"
   Fix: Keep transport and database details out of internal/domain. Move them to internal/handlers or internal/store.
+```
+
+### `allow_imports`
+
+Restricts packages in a layer to an explicit allowlist of imports—useful when a denylist would keep growing.
+
+- Walks `.go` files under the layer's `path`, skipping `*_test.go` files, using `go/parser` in imports-only mode.
+- Uses strict exact or subpackage prefix matching (e.g., `encoding/json` or `github.com/you/app/internal/domain/...`). Unlike `forbid_imports`, it never does substring or path-segment matching, so allowing `context` will not accidentally allow `github.com/other/context/exec`.
+- An explicit empty allowlist (`allow_imports: []` or `imports: []`) flags every import in the layer; omitting the rule (or setting it to `null`) disables it.
+- Can be combined with `forbid_imports` on the same layer (for example, allow a package tree while forbidding a specific subpackage).
+
+Example output:
+
+```text
+internal/domain/user.go:4:2: [domain] import "database/sql" is not in allow_imports
+  Fix: Domain packages may only import approved stdlib and domain packages.
 ```
 
 ### `require_files`
@@ -86,9 +107,16 @@ layers:
   - name: domain
     path: internal/domain
     forbid_imports:
-      - database/sql
-      - net/http
-    fix_hint: "Keep transport and database details out of internal/domain. Move them to internal/handlers or internal/store."
+      imports:
+        - database/sql
+        - net/http
+      fix_hint: "Keep transport and database details out of internal/domain."
+    allow_imports:
+      imports:
+        - context
+        - errors
+        - github.com/you/app/internal/domain/...
+      fix_hint: "Domain packages may only import approved stdlib and domain packages."
 
   - name: features
     path: internal/features
