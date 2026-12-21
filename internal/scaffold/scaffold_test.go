@@ -104,10 +104,13 @@ func TestWriteHookScript(t *testing.T) {
 			t.Fatalf("ReadFile: %v", err)
 		}
 		content := string(data)
-		for _, want := range []string{"#!/usr/bin/env bash", "stop_hook_active", "go tool curb --config curb.yaml --exit-code 2"} {
+		for _, want := range []string{"#!/usr/bin/env bash", "stop_hook_active", "go tool curb check --changed --config curb.yaml --exit-code 2"} {
 			if !strings.Contains(content, want) {
 				t.Errorf("hook script missing %q:\n%s", want, content)
 			}
+		}
+		if strings.Contains(content, "git diff --name-only HEAD") {
+			t.Errorf("hook script should delegate change detection to curb --changed instead of git diff:\n%s", content)
 		}
 	})
 

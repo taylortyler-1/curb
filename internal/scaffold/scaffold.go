@@ -21,19 +21,16 @@ set -euo pipefail
 
 # Read stdin (hook payload) and avoid infinite loops if already inside a Stop hook retry.
 input="$(cat)"
-if echo "$input" | grep -q '"stop_hook_active":[[:space:]]*true'; then
+if grep -q '"stop_hook_active":[[:space:]]*true' <<< "$input"; then
   exit 0
 fi
 
-# Skip if curb.yaml isn't present or no .go files changed.
+# Skip if curb.yaml isn't present.
 if [ ! -f curb.yaml ]; then
   exit 0
 fi
-if ! git diff --name-only HEAD 2>/dev/null | grep -q '\.go$'; then
-  exit 0
-fi
 
-go tool curb --config curb.yaml --exit-code 2
+go tool curb check --changed --config curb.yaml --exit-code 2
 `
 
 func WriteConfig(path string, force bool) (created bool, err error) {
