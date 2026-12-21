@@ -5,12 +5,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"testing"
 )
 
 func TestRunValidate(t *testing.T) {
-	configsDir := filepath.Join("..", "..", "testdata", "configs")
+	configsDir := filepath.Join("testdata", "configs")
 
 	t.Run("valid fixture config", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
@@ -30,7 +31,7 @@ func TestRunValidate(t *testing.T) {
 
 	t.Run("repository curb.yaml is valid", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		path := filepath.Join("..", "..", "curb.yaml")
+		path := "curb.yaml"
 
 		code := runValidate([]string{"--config", path}, &stdout, &stderr)
 		if code != 0 {
@@ -74,7 +75,7 @@ func TestRunValidate(t *testing.T) {
 
 func TestRunCheck(t *testing.T) {
 	t.Run("valid fixture repo passes", func(t *testing.T) {
-		repoDir, err := filepath.Abs(filepath.Join("..", "..", "testdata", "repos", "valid"))
+		repoDir, err := filepath.Abs(filepath.Join("testdata", "repos", "valid"))
 		if err != nil {
 			t.Fatalf("abs path: %v", err)
 		}
@@ -91,7 +92,7 @@ func TestRunCheck(t *testing.T) {
 	})
 
 	t.Run("violations fixture repo respects exit-code and prints hints", func(t *testing.T) {
-		repoDir, err := filepath.Abs(filepath.Join("..", "..", "testdata", "repos", "violations"))
+		repoDir, err := filepath.Abs(filepath.Join("testdata", "repos", "violations"))
 		if err != nil {
 			t.Fatalf("abs path: %v", err)
 		}
@@ -122,7 +123,7 @@ func TestRunCheck(t *testing.T) {
 
 	t.Run("invalid config returns exit code 1", func(t *testing.T) {
 		var stderr bytes.Buffer
-		path := filepath.Join("..", "..", "testdata", "configs", "invalid_bad_version.yaml")
+		path := filepath.Join("testdata", "configs", "invalid_bad_version.yaml")
 
 		code := runCheck([]string{"--config", path}, &stderr)
 		if code != 1 {
@@ -135,7 +136,7 @@ func TestRunCheck(t *testing.T) {
 }
 
 func TestRunCheckFilesFlag(t *testing.T) {
-	repoDir, err := filepath.Abs(filepath.Join("..", "..", "testdata", "repos", "violations"))
+	repoDir, err := filepath.Abs(filepath.Join("testdata", "repos", "violations"))
 	if err != nil {
 		t.Fatalf("abs path: %v", err)
 	}
@@ -263,5 +264,57 @@ layers:
 	stderr.Reset()
 	if code := runCheck([]string{"--staged"}, &stderr); code != 0 {
 		t.Fatalf("--staged clean+delete: code=%d stderr=%q", code, stderr.String())
+	}
+}
+
+func TestVersionString(t *testing.T) {
+	t.Run("prefers ldflags metadata when set", func(t *testing.T) {
+		got := versionString("0.1.0", "abc1234", "2026-01-01T00:00:00Z", nil)
+		want := "curb 0.1.0 (commit abc1234, built 2026-01-01T00:00:00Z)"
+		if got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	})
+
+	t.Run("falls back to build info for go install and go tool", func(t *testing.T) {
+		readInfo := func() (*debug.BuildInfo, bool) {
+			return &debug.BuildInfo{
+				Main: debug.Module{Version: "v0.1.0"},
+				Settings: []debug.BuildSetting{
+					{Key: "vcs.revision", Value: "1234567890abcdef"},
+					{Key: "vcs.time", Value: "2026-01-01T00:00:00Z"},
+				},
+			}, true
+		}
+
+		got := versionString("", "", "", readInfo)
+		want := "curb v0.1.0 (commit 1234567, built 2026-01-01T00:00:00Z)"
+		if got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	})
+
+	t.Run("defaults to dev when no version info is available", func(t *testing.T) {
+		readInfo := func() (*debug.BuildInfo, bool) {
+			return &debug.BuildInfo{
+				Main: debug.Module{Version: "(devel)"},
+			}, true
+		}
+
+		got := versionString("", "", "", readInfo)
+		want := "curb dev"
+		if got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	})
+}
+
+func TestRunVersion(t *testing.T) {
+	var stdout bytes.Buffer
+	if code := runVersion(&stdout); code != 0 {
+		t.Fatalf("exit code = %d, want 0", code)
+	}
+	if !strings.HasPrefix(stdout.String(), "curb ") {
+		t.Fatalf("unexpected version output: %q", stdout.String())
 	}
 }

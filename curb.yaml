@@ -87,7 +87,7 @@ layers:
       fix_hint: "Every package under internal/git must have unit tests (*_test.go)."
 
   - name: cli
-    path: cmd/curb
+    path: .
     require_files:
       files:
         - "*_test.go"

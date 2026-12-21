@@ -6,12 +6,20 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime/debug"
 	"strings"
 
 	"github.com/taylortyler-1/curb/internal/config"
 	"github.com/taylortyler-1/curb/internal/git"
 	"github.com/taylortyler-1/curb/internal/rules"
 	"github.com/taylortyler-1/curb/internal/scaffold"
+)
+
+// Build metadata injected by GoReleaser via -ldflags.
+var (
+	version = ""
+	commit  = ""
+	date    = ""
 )
 
 func main() {
@@ -24,10 +32,58 @@ func main() {
 			os.Exit(runValidate(os.Args[2:], os.Stdout, os.Stderr))
 		case "check":
 			os.Exit(runCheck(os.Args[2:], os.Stderr))
+		case "version", "--version", "-version":
+			os.Exit(runVersion(os.Stdout))
 		}
 	}
 
 	os.Exit(runCheck(os.Args[1:], os.Stderr))
+}
+
+func runVersion(stdout io.Writer) int {
+	fmt.Fprintln(stdout, versionString(version, commit, date, debug.ReadBuildInfo))
+	return 0
+}
+
+func versionString(ver, rev, buildDate string, readBuildInfo func() (*debug.BuildInfo, bool)) string {
+	if ver == "" && readBuildInfo != nil {
+		if info, ok := readBuildInfo(); ok {
+			if info.Main.Version != "" && info.Main.Version != "(devel)" {
+				ver = info.Main.Version
+			}
+			for _, setting := range info.Settings {
+				switch setting.Key {
+				case "vcs.revision":
+					if rev == "" {
+						rev = setting.Value
+						if len(rev) > 7 {
+							rev = rev[:7]
+						}
+					}
+				case "vcs.time":
+					if buildDate == "" {
+						buildDate = setting.Value
+					}
+				}
+			}
+		}
+	}
+
+	if ver == "" {
+		ver = "dev"
+	}
+
+	var details []string
+	if rev != "" {
+		details = append(details, "commit "+rev)
+	}
+	if buildDate != "" {
+		details = append(details, "built "+buildDate)
+	}
+	if len(details) > 0 {
+		return fmt.Sprintf("curb %s (%s)", ver, strings.Join(details, ", "))
+	}
+	return fmt.Sprintf("curb %s", ver)
 }
 
 func runValidate(args []string, stdout, stderr io.Writer) int {
@@ -145,7 +201,9 @@ func runCheck(args []string, stderr io.Writer) int {
 		return 1
 	}
 
-	violations := append(forbidViolations, allowViolations...)
+	violations := make([]rules.Violation, 0, len(forbidViolations)+len(allowViolations)+len(fileViolations))
+	violations = append(violations, forbidViolations...)
+	violations = append(violations, allowViolations...)
 	violations = append(violations, fileViolations...)
 	if len(violations) == 0 {
 		return 0
