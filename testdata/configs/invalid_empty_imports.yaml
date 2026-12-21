@@ -1,0 +1,9 @@
+version: 1
+layers:
+  - name: domain
+    path: internal/domain
+    forbid_imports:
+      - ""
+    allow_imports:
+      - "   "
+      - "..."

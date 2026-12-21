@@ -1,0 +1,24 @@
+version: 1
+layers:
+  - name: domain
+    path: internal/domain
+    forbid_imports:
+      - database/sql
+      - net/http
+      - internal/store
+    allow_imports:
+      imports:
+        - context
+        - errors
+        - github.com/example/app/internal/domain/...
+      fix_hint: "Domain packages may only import approved packages."
+    require_files:
+      - doc.go
+      - "*_test.go"
+    fix_hint: "Keep internal/domain pure and documented."
+
+  - name: handlers
+    path: internal/handlers
+    forbid_imports:
+      - database/sql
+    fix_hint: "Handlers must not import database/sql directly."

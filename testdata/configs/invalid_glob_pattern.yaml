@@ -1,0 +1,7 @@
+version: 1
+layers:
+  - name: features
+    path: internal/features
+    require_files:
+      - ""
+      - "[unclosed"

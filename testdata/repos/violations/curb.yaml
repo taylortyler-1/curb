@@ -1,0 +1,28 @@
+version: 1
+layers:
+  - name: domain
+    path: internal/domain
+    forbid_imports:
+      - database/sql
+      - net/http
+      - internal/store
+    allow_imports:
+      imports:
+        - context
+        - database/sql
+        - net/http/httptest
+      fix_hint: "Domain packages may only import approved packages."
+    fix_hint: "Keep transport and database details out of internal/domain."
+
+  - name: features
+    path: internal/features
+    require_files:
+      - doc.go
+      - "*_test.go"
+    fix_hint: "Add doc.go and unit tests to every feature package."
+
+  - name: handlers
+    path: internal/handlers
+    forbid_imports:
+      - database/sql
+    fix_hint: "Handlers must call domain services instead of database/sql directly."

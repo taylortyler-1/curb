@@ -1,0 +1,10 @@
+version: 1
+layers:
+  - name: domain
+    path: internal/domain
+    forbid_imports:
+      - database/sql
+  - name: domain
+    path: internal/core
+    forbid_imports:
+      - net/http

@@ -1,0 +1,4 @@
+version: 1
+layer:
+  - name: domain
+    path: internal/domain

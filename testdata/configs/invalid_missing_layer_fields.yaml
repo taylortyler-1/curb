@@ -1,0 +1,8 @@
+version: 1
+layers:
+  - path: internal/domain
+    forbid_imports:
+      - database/sql
+  - name: handlers
+    forbid_imports:
+      - database/sql

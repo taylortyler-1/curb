@@ -1,0 +1,6 @@
+version: 2
+layers:
+  - name: domain
+    path: internal/domain
+    forbid_imports:
+      - database/sql
