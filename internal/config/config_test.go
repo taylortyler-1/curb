@@ -281,8 +281,8 @@ func TestLoadFromFixtures(t *testing.T) {
 			contains: []string{"layer"},
 		},
 		{
-			name:     "empty and invalid imports",
-			file:     "invalid_empty_imports.yaml",
+			name: "empty and invalid imports",
+			file: "invalid_empty_imports.yaml",
 			contains: []string{
 				"forbid_imports[0] must not be empty",
 				"allow_imports[0] must not be empty",
@@ -290,8 +290,8 @@ func TestLoadFromFixtures(t *testing.T) {
 			},
 		},
 		{
-			name:     "invalid require_files patterns",
-			file:     "invalid_glob_pattern.yaml",
+			name: "invalid require_files patterns",
+			file: "invalid_glob_pattern.yaml",
 			contains: []string{
 				"require_files[0] must not be empty",
 				`require_files[1] "[unclosed" is not a valid glob pattern`,
