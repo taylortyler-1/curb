@@ -40,6 +40,11 @@ Flags:
 
 - `--config` — Path to the configuration file (default: `curb.yaml`)
 - `--exit-code` — Exit code to return when violations are found (default: `1`; use `2` for Claude Code hooks)
+- `--files` — Comma-separated list of file paths to check instead of walking the entire repository
+- `--staged` — Check only staged files (`git diff --cached`)
+- `--changed` — Check changed files (staged, unstaged against `HEAD`, and untracked)
+
+When `--files`, `--staged`, or `--changed` is passed, `curb` checks only the matching files (and for `require_files`, only the package directories containing them). If no files match, it exits `0` without walking the repo. If multiple filter flags are combined, their file lists are unioned.
 
 ### `curb validate`
 
@@ -61,6 +66,29 @@ What to expect:
 Flags:
 
 - `--config` — Path to the configuration file (default: `curb.yaml`)
+
+## Pre-commit Hook
+
+To block commits that violate your architecture rules while keeping checks fast, install a `.git/hooks/pre-commit` script using `--staged`:
+
+```sh
+#!/usr/bin/env sh
+set -eu
+
+if [ ! -f curb.yaml ]; then
+  exit 0
+fi
+
+curb check --staged --config curb.yaml
+```
+
+Make it executable:
+
+```sh
+chmod +x .git/hooks/pre-commit
+```
+
+If you run `curb` via Go rather than an installed binary, replace the last line with `go tool curb check --staged --config curb.yaml` (or `go run ./cmd/curb check --staged --config curb.yaml` inside this repo).
 
 ## Rules
 
