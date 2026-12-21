@@ -39,6 +39,7 @@ layers:
         - io/fs
         - os
         - path/filepath
+        - sort
         - strconv
         - strings
       fix_hint: "Keep internal/rules self-contained: only approved stdlib packages and internal/config are allowed."
@@ -65,6 +66,25 @@ layers:
       files:
         - "*_test.go"
       fix_hint: "Every package under internal/scaffold must have unit tests (*_test.go)."
+
+  - name: git
+    path: internal/git
+    forbid_imports:
+      imports:
+        - internal/config
+        - internal/rules
+        - internal/scaffold
+      fix_hint: "The git package should only shell out to git for file lists and stay independent of config, rules, and scaffold."
+    allow_imports:
+      imports:
+        - fmt
+        - os/exec
+        - strings
+      fix_hint: "Keep internal/git minimal: only fmt, os/exec, and strings are allowed."
+    require_files:
+      files:
+        - "*_test.go"
+      fix_hint: "Every package under internal/git must have unit tests (*_test.go)."
 
   - name: cli
     path: cmd/curb
