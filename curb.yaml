@@ -1,0 +1,8 @@
+version: 1
+layers:
+  - name: config
+    path: internal/config
+    forbid_imports:
+      - internal/rules
+      - os/exec
+    fix_hint: "The config package should only parse YAML and have no dependencies on rules or exec."
