@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -130,4 +132,136 @@ func TestRunCheck(t *testing.T) {
 			t.Fatalf("unexpected stderr: %q", stderr.String())
 		}
 	})
+}
+
+func TestRunCheckFilesFlag(t *testing.T) {
+	repoDir, err := filepath.Abs(filepath.Join("..", "..", "testdata", "repos", "violations"))
+	if err != nil {
+		t.Fatalf("abs path: %v", err)
+	}
+	t.Chdir(repoDir)
+
+	t.Run("clean file passes even when other files violate rules", func(t *testing.T) {
+		var stderr bytes.Buffer
+		code := runCheck([]string{"--config", "curb.yaml", "--files", "internal/handlers/handler.go"}, &stderr)
+		if code != 0 {
+			t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, stderr.String())
+		}
+	})
+
+	t.Run("explicit empty --files exits 0 without walking repo", func(t *testing.T) {
+		var stderr bytes.Buffer
+		code := runCheck([]string{"--config", "curb.yaml", "--files", ""}, &stderr)
+		if code != 0 {
+			t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, stderr.String())
+		}
+	})
+
+	t.Run("comma-separated --files checks only specified files", func(t *testing.T) {
+		var stderr bytes.Buffer
+		code := runCheck([]string{"--config", "curb.yaml", "--files", "internal/handlers/handler.go, internal/domain/user.go"}, &stderr)
+		if code != 1 {
+			t.Fatalf("exit code = %d, want 1", code)
+		}
+		out := stderr.String()
+		if !strings.Contains(out, `internal/domain/user.go:5:2: [domain] forbidden import "database/sql"`) {
+			t.Fatalf("expected domain violation, got:\n%s", out)
+		}
+		if strings.Contains(out, "internal/features/billing") {
+			t.Fatalf("did not expect untouched features/billing violation, got:\n%s", out)
+		}
+	})
+}
+
+func runGit(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(),
+		"GIT_AUTHOR_NAME=Test",
+		"GIT_AUTHOR_EMAIL=test@example.com",
+		"GIT_COMMITTER_NAME=Test",
+		"GIT_COMMITTER_EMAIL=test@example.com",
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %s failed: %v\n%s", strings.Join(args, " "), err, string(out))
+	}
+}
+
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatalf("mkdir %s: %v", path, err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+}
+
+func TestRunCheckGitFlags(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+
+	dir := t.TempDir()
+	runGit(t, dir, "init")
+	t.Chdir(dir)
+
+	writeFile(t, filepath.Join(dir, "curb.yaml"), `version: 1
+layers:
+  - name: domain
+    path: internal/domain
+    forbid_imports:
+      - database/sql
+    fix_hint: "No SQL in domain."
+`)
+	writeFile(t, filepath.Join(dir, "internal/domain/clean.go"), "package domain\n")
+
+	// Before first commit (no HEAD): staged violation should be caught by both --staged and --changed.
+	writeFile(t, filepath.Join(dir, "internal/domain/staged_bad.go"), "package domain\n\nimport \"database/sql\"\n")
+	runGit(t, dir, "add", "curb.yaml", "internal/domain/clean.go", "internal/domain/staged_bad.go")
+
+	var stderr bytes.Buffer
+	if code := runCheck([]string{"--staged"}, &stderr); code != 1 || !strings.Contains(stderr.String(), "staged_bad.go") {
+		t.Fatalf("--staged (no HEAD): code=%d stderr=%q", code, stderr.String())
+	}
+
+	stderr.Reset()
+	if code := runCheck([]string{"--changed"}, &stderr); code != 1 || !strings.Contains(stderr.String(), "staged_bad.go") {
+		t.Fatalf("--changed (no HEAD): code=%d stderr=%q", code, stderr.String())
+	}
+
+	// Commit baseline (including staged_bad.go so we verify untouched violating files are ignored).
+	runGit(t, dir, "commit", "-m", "initial")
+
+	// Clean working tree: both flags exit 0.
+	stderr.Reset()
+	if code := runCheck([]string{"--staged"}, &stderr); code != 0 {
+		t.Fatalf("--staged clean: code=%d stderr=%q", code, stderr.String())
+	}
+	stderr.Reset()
+	if code := runCheck([]string{"--changed"}, &stderr); code != 0 {
+		t.Fatalf("--changed clean: code=%d stderr=%q", code, stderr.String())
+	}
+
+	// Untracked violating file: --staged ignores it, --changed catches it.
+	writeFile(t, filepath.Join(dir, "internal/domain/untracked_bad.go"), "package domain\n\nimport \"database/sql\"\n")
+	stderr.Reset()
+	if code := runCheck([]string{"--staged"}, &stderr); code != 0 {
+		t.Fatalf("--staged should ignore untracked file: code=%d stderr=%q", code, stderr.String())
+	}
+	stderr.Reset()
+	if code := runCheck([]string{"--changed"}, &stderr); code != 1 || !strings.Contains(stderr.String(), "untracked_bad.go") {
+		t.Fatalf("--changed should catch untracked file: code=%d stderr=%q", code, stderr.String())
+	}
+
+	// Stage a clean edit and a deletion: --staged exits 0 and ignores untracked_bad.go and staged_bad.go.
+	writeFile(t, filepath.Join(dir, "internal/domain/clean.go"), "package domain\n\nfunc OK() bool { return true }\n")
+	runGit(t, dir, "add", "internal/domain/clean.go")
+	runGit(t, dir, "rm", "internal/domain/staged_bad.go")
+
+	stderr.Reset()
+	if code := runCheck([]string{"--staged"}, &stderr); code != 0 {
+		t.Fatalf("--staged clean+delete: code=%d stderr=%q", code, stderr.String())
+	}
 }
