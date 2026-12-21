@@ -34,7 +34,7 @@ func TestCheckRequireFiles(t *testing.T) {
 				{
 					Name:         "features",
 					Path:         root,
-					RequireFiles: []string{"doc.go", "*_test.go"},
+					RequireFiles: config.FileRule{Files: []string{"doc.go", "*_test.go"}},
 					FixHint:      "Add doc.go and unit tests.",
 				},
 			},
@@ -62,7 +62,7 @@ func TestCheckRequireFiles(t *testing.T) {
 				{
 					Name:         "features",
 					Path:         root,
-					RequireFiles: []string{"doc.go", "*_test.go"},
+					RequireFiles: config.FileRule{Files: []string{"doc.go", "*_test.go"}},
 					FixHint:      "Add doc.go and tests.",
 				},
 			},
@@ -121,7 +121,7 @@ func TestCheckRequireFiles(t *testing.T) {
 				{
 					Name:         "features",
 					Path:         root,
-					RequireFiles: []string{"doc.go"},
+					RequireFiles: config.FileRule{Files: []string{"doc.go"}},
 				},
 			},
 		}
@@ -146,7 +146,7 @@ func TestCheckRequireFiles(t *testing.T) {
 				{
 					Name:         "handlers",
 					Path:         root,
-					RequireFiles: []string{"doc.go"},
+					RequireFiles: config.FileRule{Files: []string{"doc.go"}},
 				},
 			},
 		}
@@ -167,7 +167,7 @@ func TestCheckRequireFiles(t *testing.T) {
 				{
 					Name:         "missing",
 					Path:         filepath.Join(t.TempDir(), "does-not-exist"),
-					RequireFiles: []string{"doc.go"},
+					RequireFiles: config.FileRule{Files: []string{"doc.go"}},
 				},
 				{
 					Name: "empty-rule",
@@ -192,7 +192,7 @@ func TestCheckRequireFiles(t *testing.T) {
 				{
 					Name:         "bad",
 					Path:         t.TempDir(),
-					RequireFiles: []string{"[unclosed"},
+					RequireFiles: config.FileRule{Files: []string{"[unclosed"}},
 				},
 			},
 		}
@@ -209,7 +209,7 @@ func TestCheckRequireFiles(t *testing.T) {
 				{
 					Name:         "bad",
 					Path:         t.TempDir(),
-					RequireFiles: []string{"   "},
+					RequireFiles: config.FileRule{Files: []string{"   "}},
 				},
 			},
 		}
@@ -229,7 +229,7 @@ func TestCheckRequireFiles(t *testing.T) {
 				{
 					Name:         "file",
 					Path:         file,
-					RequireFiles: []string{"doc.go"},
+					RequireFiles: config.FileRule{Files: []string{"doc.go"}},
 				},
 			},
 		}
@@ -252,7 +252,7 @@ func TestCheckRequireFiles(t *testing.T) {
 				{
 					Name:         "services",
 					Path:         root,
-					RequireFiles: []string{"doc.go"},
+					RequireFiles: config.FileRule{Files: []string{"doc.go"}},
 				},
 			},
 		}
@@ -265,4 +265,216 @@ func TestCheckRequireFiles(t *testing.T) {
 			t.Fatalf("expected 1 violation when doc.go is a directory, got %+v", violations)
 		}
 	})
+}
+
+func TestCheckAllowImports(t *testing.T) {
+	t.Run("allows exact, subpackage, and ellipsis matches", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, filepath.Join(root, "domain.go"), `package domain
+
+import (
+	"context"
+	"encoding/json"
+	"github.com/example/app/internal/domain/user"
+)
+
+var _ = context.Background
+var _ = json.Marshal
+var _ = user.ID
+`)
+
+		cfg := &config.Config{
+			Version: 1,
+			Layers: []config.Layer{
+				{
+					Name: "domain",
+					Path: root,
+					AllowImports: config.ImportRule{
+						Imports: []string{
+							"context",
+							"encoding/json",
+							"github.com/example/app/internal/domain/...",
+						},
+					},
+				},
+			},
+		}
+
+		violations, err := CheckAllowImports(cfg)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(violations) != 0 {
+			t.Fatalf("expected no violations, got %+v", violations)
+		}
+	})
+
+	t.Run("flags imports outside allowlist and skips tests", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, filepath.Join(root, "service.go"), `package domain
+
+import (
+	"context"
+	"database/sql"
+	"github.com/evil/context/exec"
+	"contextextra"
+)
+`)
+		writeTestFile(t, filepath.Join(root, "service_test.go"), `package domain
+
+import "testing"
+`)
+
+		cfg := &config.Config{
+			Version: 1,
+			Layers: []config.Layer{
+				{
+					Name: "domain",
+					Path: root,
+					AllowImports: config.ImportRule{
+						Imports: []string{"context"},
+						FixHint: "Only context is allowed.",
+					},
+					FixHint: "Layer fallback.",
+				},
+			},
+		}
+
+		violations, err := CheckAllowImports(cfg)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(violations) != 3 {
+			t.Fatalf("expected 3 violations, got %d: %+v", len(violations), violations)
+		}
+
+		wantImports := []string{"database/sql", "github.com/evil/context/exec", "contextextra"}
+		for i, wantImp := range wantImports {
+			v := violations[i]
+			if v.Rule != "allow_imports" || v.Import != wantImp || v.FixHint != "Only context is allowed." || v.Layer != "domain" {
+				t.Errorf("violation[%d] = %+v, want rule=allow_imports import=%q fix_hint=%q", i, v, wantImp, "Only context is allowed.")
+			}
+		}
+	})
+
+	t.Run("explicit empty allowlist flags every import", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, filepath.Join(root, "leaf.go"), `package leaf
+
+import "fmt"
+`)
+
+		cfg := &config.Config{
+			Version: 1,
+			Layers: []config.Layer{
+				{
+					Name: "leaf",
+					Path: root,
+					AllowImports: config.ImportRule{
+						Imports: []string{},
+					},
+					FixHint: "No imports permitted.",
+				},
+			},
+		}
+
+		violations, err := CheckAllowImports(cfg)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(violations) != 1 || violations[0].Import != "fmt" || violations[0].FixHint != "No imports permitted." {
+			t.Fatalf("unexpected violations: %+v", violations)
+		}
+	})
+
+	t.Run("inactive allow_imports and missing path are skipped", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, filepath.Join(root, "a.go"), `package a
+
+import "net/http"
+`)
+
+		cfg := &config.Config{
+			Version: 1,
+			Layers: []config.Layer{
+				{
+					Name: "inactive",
+					Path: root,
+				},
+				{
+					Name: "missing",
+					Path: filepath.Join(t.TempDir(), "does-not-exist"),
+					AllowImports: config.ImportRule{
+						Imports: []string{"context"},
+					},
+				},
+			},
+		}
+
+		violations, err := CheckAllowImports(cfg)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(violations) != 0 {
+			t.Fatalf("expected no violations, got %+v", violations)
+		}
+	})
+}
+
+func TestPerRuleFixHints(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "svc.go"), `package svc
+
+import (
+	"os/exec"
+	"net/http"
+)
+`)
+
+	cfg := &config.Config{
+		Version: 1,
+		Layers: []config.Layer{
+			{
+				Name: "svc",
+				Path: root,
+				ForbidImports: config.ImportRule{
+					Imports: []string{"os/exec"},
+					FixHint: "Forbid hint.",
+				},
+				AllowImports: config.ImportRule{
+					Imports: []string{"context"},
+					FixHint: "Allow hint.",
+				},
+				RequireFiles: config.FileRule{
+					Files:   []string{"doc.go"},
+					FixHint: "Files hint.",
+				},
+				FixHint: "Layer hint.",
+			},
+		},
+	}
+
+	forbidV, err := CheckForbidImports(cfg)
+	if err != nil {
+		t.Fatalf("CheckForbidImports: %v", err)
+	}
+	if len(forbidV) != 1 || forbidV[0].FixHint != "Forbid hint." {
+		t.Fatalf("forbid violations = %+v", forbidV)
+	}
+
+	allowV, err := CheckAllowImports(cfg)
+	if err != nil {
+		t.Fatalf("CheckAllowImports: %v", err)
+	}
+	if len(allowV) != 2 || allowV[0].FixHint != "Allow hint." {
+		t.Fatalf("allow violations = %+v", allowV)
+	}
+
+	fileV, err := CheckRequireFiles(cfg)
+	if err != nil {
+		t.Fatalf("CheckRequireFiles: %v", err)
+	}
+	if len(fileV) != 1 || fileV[0].FixHint != "Files hint." {
+		t.Fatalf("file violations = %+v", fileV)
+	}
 }
