@@ -122,7 +122,7 @@ Every rule supports two YAML forms:
 
 Stops packages in a layer from importing packages they should not depend on.
 
-- Walks `.go` files under the layer's `path`, skipping `*_test.go` files.
+- Walks `.go` files under the layer's `path`, skipping `*_test.go` files as well as subdirectories named `testdata`, `vendor`, or starting with `.` or `_`.
 - Parses only the `import` block of each file (`go/parser` in imports-only mode), so it stays fast.
 - Flags an import if it matches a forbidden entry directly (e.g., `net/http`), as a subpackage (e.g., `net/http/httptest`), or as a path segment inside a longer import path (e.g., `internal/rules` inside `github.com/you/app/internal/rules`).
 
@@ -137,7 +137,7 @@ internal/domain/user.go:4:2: [domain] forbidden import "database/sql"
 
 Restricts packages in a layer to an explicit allowlist of imports—useful when a denylist would keep growing.
 
-- Walks `.go` files under the layer's `path`, skipping `*_test.go` files, using `go/parser` in imports-only mode.
+- Walks `.go` files under the layer's `path`, skipping `*_test.go` files as well as subdirectories named `testdata`, `vendor`, or starting with `.` or `_`, using `go/parser` in imports-only mode.
 - Matches exact import paths by default (e.g., `os` allows `os`, not `os/exec`). Append `/...` to allow a package and all of its subpackages (e.g., `github.com/you/app/internal/domain/...`). Unlike `forbid_imports`, it never does substring or path-segment matching.
 - An explicit empty allowlist (`allow_imports: []` or `imports: []`) flags every import in the layer; omitting the rule (or setting it to `null`) disables it.
 - Can be combined with `forbid_imports` on the same layer (for example, allow a package tree while forbidding a specific subpackage).

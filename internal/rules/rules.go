@@ -179,8 +179,11 @@ func hasSkippedSegment(rel string) bool {
 }
 
 func walkLayerImports(fset *token.FileSet, root string, filter *fileFilter, fn func(path string, imp *ast.ImportSpec, impPath string)) error {
-	if _, err := os.Stat(root); os.IsNotExist(err) {
+	root = filepath.Clean(root)
+	if _, err := os.Stat(root); errors.Is(err, os.ErrNotExist) {
 		return nil
+	} else if err != nil {
+		return err
 	}
 
 	checkFile := func(path string) error {
@@ -205,7 +208,8 @@ func walkLayerImports(fset *token.FileSet, root string, filter *fileFilter, fn f
 
 	if filter != nil {
 		for _, f := range filter.files {
-			if _, ok := relUnderDir(f, root); !ok {
+			rel, ok := relUnderDir(f, root)
+			if !ok || hasSkippedSegment(filepath.Dir(rel)) {
 				continue
 			}
 			info, err := os.Stat(f)
@@ -230,6 +234,9 @@ func walkLayerImports(fset *token.FileSet, root string, filter *fileFilter, fn f
 			return err
 		}
 		if d.IsDir() {
+			if path != root && shouldSkipDir(d.Name()) {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		return checkFile(path)

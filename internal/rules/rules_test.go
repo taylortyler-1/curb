@@ -547,6 +547,40 @@ import "os/exec"
 			t.Fatal("expected parse error, got nil")
 		}
 	})
+
+	t.Run("skips excluded subdirectories during import walks", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, filepath.Join(root, "clean.go"), "package domain\n\nimport \"context\"\n")
+		writeTestFile(t, filepath.Join(root, "testdata", "fixture.go"), "not valid go {{{")
+		writeTestFile(t, filepath.Join(root, "sub", "testdata", "bad.go"), "package fixture\n\nimport \"os/exec\"\n")
+		writeTestFile(t, filepath.Join(root, "vendor", "dep", "dep.go"), "package dep\n\nimport \"os/exec\"\n")
+		writeTestFile(t, filepath.Join(root, ".hidden", "hidden.go"), "package hidden\n\nimport \"os/exec\"\n")
+		writeTestFile(t, filepath.Join(root, "_draft", "draft.go"), "package draft\n\nimport \"os/exec\"\n")
+
+		cfg := &config.Config{
+			Version: 1,
+			Layers: []config.Layer{
+				{
+					Name:          "domain",
+					Path:          root,
+					ForbidImports: config.ImportRule{Imports: []string{"os/exec"}},
+					AllowImports:  config.ImportRule{Imports: []string{"context"}},
+				},
+			},
+		}
+
+		forbidV, err := CheckForbidImports(cfg)
+		if err != nil {
+			t.Fatalf("CheckForbidImports unexpected error: %v", err)
+		}
+		allowV, err := CheckAllowImports(cfg)
+		if err != nil {
+			t.Fatalf("CheckAllowImports unexpected error: %v", err)
+		}
+		if len(forbidV) != 0 || len(allowV) != 0 {
+			t.Fatalf("expected excluded dirs to be skipped, got forbid=%+v allow=%+v", forbidV, allowV)
+		}
+	})
 }
 
 func TestFixtureRepos(t *testing.T) {
@@ -812,6 +846,46 @@ func TestCheckForFilesFilter(t *testing.T) {
 		}
 		if len(fileV) != 0 {
 			t.Fatalf("expected excluded dirs to be skipped, got %+v", fileV)
+		}
+	})
+
+	t.Run("skips excluded subdirectories in import rule filter mode", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, filepath.Join(root, "testdata", "broken.go"), "not valid go {{{")
+		writeTestFile(t, filepath.Join(root, "sub", "testdata", "fixture.go"), "package fixture\n\nimport \"os/exec\"\n")
+		writeTestFile(t, filepath.Join(root, "vendor", "dep", "dep.go"), "package dep\n\nimport \"os/exec\"\n")
+		writeTestFile(t, filepath.Join(root, ".hidden", "h.go"), "package hidden\n\nimport \"os/exec\"\n")
+		writeTestFile(t, filepath.Join(root, "_draft", "d.go"), "package draft\n\nimport \"os/exec\"\n")
+
+		cfg := &config.Config{
+			Version: 1,
+			Layers: []config.Layer{
+				{
+					Name:          "domain",
+					Path:          root,
+					ForbidImports: config.ImportRule{Imports: []string{"os/exec"}},
+					AllowImports:  config.ImportRule{Imports: []string{"context"}},
+				},
+			},
+		}
+
+		excluded := []string{
+			filepath.Join(root, "testdata", "broken.go"),
+			filepath.Join(root, "sub", "testdata", "fixture.go"),
+			filepath.Join(root, "vendor", "dep", "dep.go"),
+			filepath.Join(root, ".hidden", "h.go"),
+			filepath.Join(root, "_draft", "d.go"),
+		}
+		forbidV, err := CheckForbidImportsForFiles(cfg, excluded)
+		if err != nil {
+			t.Fatalf("CheckForbidImportsForFiles: %v", err)
+		}
+		allowV, err := CheckAllowImportsForFiles(cfg, excluded)
+		if err != nil {
+			t.Fatalf("CheckAllowImportsForFiles: %v", err)
+		}
+		if len(forbidV) != 0 || len(allowV) != 0 {
+			t.Fatalf("expected excluded dirs to be skipped, got forbid=%+v allow=%+v", forbidV, allowV)
 		}
 	})
 
