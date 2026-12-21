@@ -421,6 +421,254 @@ import "net/http"
 	})
 }
 
+func TestCheckForbidImports(t *testing.T) {
+	t.Run("matches direct, subpackage, and path-segment imports without false positives", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, filepath.Join(root, "service.go"), `package domain
+
+import (
+	"context"
+	"database/sql"
+	"net/http/httptest"
+	"github.com/example/app/internal/store"
+	"github.com/example/app/internal/store/pg"
+	"github.com/example/app/internal/storehouse"
+)
+`)
+		writeTestFile(t, filepath.Join(root, "service_test.go"), `package domain
+
+import (
+	"database/sql"
+	"testing"
+)
+`)
+
+		cfg := &config.Config{
+			Version: 1,
+			Layers: []config.Layer{
+				{
+					Name: "domain",
+					Path: root,
+					ForbidImports: config.ImportRule{
+						Imports: []string{"database/sql/", "net/http", "internal/store"},
+					},
+					FixHint: "Keep domain pure.",
+				},
+			},
+		}
+
+		violations, err := CheckForbidImports(cfg)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		wantImports := []string{
+			"database/sql",
+			"net/http/httptest",
+			"github.com/example/app/internal/store",
+			"github.com/example/app/internal/store/pg",
+		}
+		if len(violations) != len(wantImports) {
+			t.Fatalf("expected %d violations, got %d: %+v", len(wantImports), len(violations), violations)
+		}
+		for i, wantImp := range wantImports {
+			v := violations[i]
+			if v.Rule != "forbid_imports" || v.Layer != "domain" || v.Import != wantImp || v.FixHint != "Keep domain pure." {
+				t.Errorf("violation[%d] = %+v, want rule=forbid_imports layer=domain import=%q fix_hint=%q", i, v, wantImp, "Keep domain pure.")
+			}
+			if v.Line <= 0 || v.Col <= 0 {
+				t.Errorf("violation[%d] missing source position: %+v", i, v)
+			}
+		}
+	})
+
+	t.Run("skips missing layer path and empty forbid_imports", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, filepath.Join(root, "a.go"), `package a
+
+import "os/exec"
+`)
+
+		cfg := &config.Config{
+			Version: 1,
+			Layers: []config.Layer{
+				{
+					Name:          "missing",
+					Path:          filepath.Join(t.TempDir(), "does-not-exist"),
+					ForbidImports: config.ImportRule{Imports: []string{"os/exec"}},
+				},
+				{
+					Name: "empty-rule",
+					Path: root,
+				},
+			},
+		}
+
+		violations, err := CheckForbidImports(cfg)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(violations) != 0 {
+			t.Fatalf("expected no violations, got %+v", violations)
+		}
+	})
+
+	t.Run("returns error on invalid go syntax", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, filepath.Join(root, "broken.go"), "not valid go {{{")
+
+		cfg := &config.Config{
+			Version: 1,
+			Layers: []config.Layer{
+				{
+					Name:          "broken",
+					Path:          root,
+					ForbidImports: config.ImportRule{Imports: []string{"os/exec"}},
+				},
+			},
+		}
+
+		if _, err := CheckForbidImports(cfg); err == nil {
+			t.Fatal("expected parse error, got nil")
+		}
+	})
+}
+
+func TestFixtureRepos(t *testing.T) {
+	t.Run("valid repo passes all rules", func(t *testing.T) {
+		repoDir, err := filepath.Abs(filepath.Join("..", "..", "testdata", "repos", "valid"))
+		if err != nil {
+			t.Fatalf("abs path: %v", err)
+		}
+		t.Chdir(repoDir)
+
+		cfg, err := config.Load("curb.yaml")
+		if err != nil {
+			t.Fatalf("config.Load: %v", err)
+		}
+
+		forbidV, err := CheckForbidImports(cfg)
+		if err != nil {
+			t.Fatalf("CheckForbidImports: %v", err)
+		}
+		allowV, err := CheckAllowImports(cfg)
+		if err != nil {
+			t.Fatalf("CheckAllowImports: %v", err)
+		}
+		fileV, err := CheckRequireFiles(cfg)
+		if err != nil {
+			t.Fatalf("CheckRequireFiles: %v", err)
+		}
+
+		if len(forbidV) != 0 || len(allowV) != 0 || len(fileV) != 0 {
+			t.Fatalf("expected no violations, got forbid=%+v allow=%+v files=%+v", forbidV, allowV, fileV)
+		}
+	})
+
+	t.Run("violations repo reports expected findings for each rule", func(t *testing.T) {
+		repoDir, err := filepath.Abs(filepath.Join("..", "..", "testdata", "repos", "violations"))
+		if err != nil {
+			t.Fatalf("abs path: %v", err)
+		}
+		t.Chdir(repoDir)
+
+		cfg, err := config.Load("curb.yaml")
+		if err != nil {
+			t.Fatalf("config.Load: %v", err)
+		}
+
+		forbidV, err := CheckForbidImports(cfg)
+		if err != nil {
+			t.Fatalf("CheckForbidImports: %v", err)
+		}
+		wantForbid := []Violation{
+			{
+				File:    "internal/domain/user.go",
+				Line:    5,
+				Col:     2,
+				Layer:   "domain",
+				Rule:    "forbid_imports",
+				Import:  "database/sql",
+				FixHint: "Keep transport and database details out of internal/domain.",
+			},
+			{
+				File:    "internal/domain/user.go",
+				Line:    6,
+				Col:     2,
+				Layer:   "domain",
+				Rule:    "forbid_imports",
+				Import:  "github.com/example/app/internal/store",
+				FixHint: "Keep transport and database details out of internal/domain.",
+			},
+			{
+				File:    "internal/domain/user.go",
+				Line:    7,
+				Col:     2,
+				Layer:   "domain",
+				Rule:    "forbid_imports",
+				Import:  "net/http/httptest",
+				FixHint: "Keep transport and database details out of internal/domain.",
+			},
+		}
+		if len(forbidV) != len(wantForbid) {
+			t.Fatalf("forbid violations = %d (%+v), want %d", len(forbidV), forbidV, len(wantForbid))
+		}
+		for i := range wantForbid {
+			if forbidV[i] != wantForbid[i] {
+				t.Errorf("forbid[%d] = %+v, want %+v", i, forbidV[i], wantForbid[i])
+			}
+		}
+
+		allowV, err := CheckAllowImports(cfg)
+		if err != nil {
+			t.Fatalf("CheckAllowImports: %v", err)
+		}
+		wantAllow := []Violation{
+			{
+				File:    "internal/domain/user.go",
+				Line:    6,
+				Col:     2,
+				Layer:   "domain",
+				Rule:    "allow_imports",
+				Import:  "github.com/example/app/internal/store",
+				FixHint: "Domain packages may only import approved packages.",
+			},
+		}
+		if len(allowV) != len(wantAllow) || allowV[0] != wantAllow[0] {
+			t.Fatalf("allow violations = %+v, want %+v", allowV, wantAllow)
+		}
+
+		fileV, err := CheckRequireFiles(cfg)
+		if err != nil {
+			t.Fatalf("CheckRequireFiles: %v", err)
+		}
+		wantFiles := []Violation{
+			{
+				File:        "internal/features/billing",
+				Layer:       "features",
+				Rule:        "require_files",
+				MissingFile: "doc.go",
+				FixHint:     "Add doc.go and unit tests to every feature package.",
+			},
+			{
+				File:        "internal/features/billing",
+				Layer:       "features",
+				Rule:        "require_files",
+				MissingFile: "*_test.go",
+				FixHint:     "Add doc.go and unit tests to every feature package.",
+			},
+		}
+		if len(fileV) != len(wantFiles) {
+			t.Fatalf("file violations = %d (%+v), want %d", len(fileV), fileV, len(wantFiles))
+		}
+		for i := range wantFiles {
+			if fileV[i] != wantFiles[i] {
+				t.Errorf("file[%d] = %+v, want %+v", i, fileV[i], wantFiles[i])
+			}
+		}
+	})
+}
+
 func TestPerRuleFixHints(t *testing.T) {
 	root := t.TempDir()
 	writeTestFile(t, filepath.Join(root, "svc.go"), `package svc
