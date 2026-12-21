@@ -91,7 +91,7 @@ internal/domain/user.go:4:2: [domain] forbidden import "database/sql"
 Restricts packages in a layer to an explicit allowlist of imports—useful when a denylist would keep growing.
 
 - Walks `.go` files under the layer's `path`, skipping `*_test.go` files, using `go/parser` in imports-only mode.
-- Uses strict exact or subpackage prefix matching (e.g., `encoding/json` or `github.com/you/app/internal/domain/...`). Unlike `forbid_imports`, it never does substring or path-segment matching, so allowing `context` will not accidentally allow `github.com/other/context/exec`.
+- Matches exact import paths by default (e.g., `os` allows `os`, not `os/exec`). Append `/...` to allow a package and all of its subpackages (e.g., `github.com/you/app/internal/domain/...`). Unlike `forbid_imports`, it never does substring or path-segment matching.
 - An explicit empty allowlist (`allow_imports: []` or `imports: []`) flags every import in the layer; omitting the rule (or setting it to `null`) disables it.
 - Can be combined with `forbid_imports` on the same layer (for example, allow a package tree while forbidding a specific subpackage).
 
