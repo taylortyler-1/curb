@@ -1,9 +1,11 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -223,6 +225,161 @@ layers:
 `)
 		if err == nil {
 			t.Fatal("expected error for unknown field, got nil")
+		}
+	})
+}
+
+func TestLoadFromFixtures(t *testing.T) {
+	fixturesDir := filepath.Join("..", "..", "testdata", "configs")
+
+	t.Run("valid fixture", func(t *testing.T) {
+		cfg, err := Load(filepath.Join(fixturesDir, "valid.yaml"))
+		if err != nil {
+			t.Fatalf("Load(valid.yaml) returned error: %v", err)
+		}
+		if cfg.Version != 1 {
+			t.Fatalf("Version = %d, want 1", cfg.Version)
+		}
+		if len(cfg.Layers) != 2 {
+			t.Fatalf("len(Layers) = %d, want 2", len(cfg.Layers))
+		}
+	})
+
+	invalidCases := []struct {
+		name     string
+		file     string
+		contains []string
+	}{
+		{
+			name:     "missing version",
+			file:     "invalid_missing_version.yaml",
+			contains: []string{"version is required and must be 1"},
+		},
+		{
+			name:     "unsupported version",
+			file:     "invalid_bad_version.yaml",
+			contains: []string{"unsupported version 2"},
+		},
+		{
+			name:     "empty layers",
+			file:     "invalid_no_layers.yaml",
+			contains: []string{"layers must contain at least one entry"},
+		},
+		{
+			name:     "missing layer fields",
+			file:     "invalid_missing_layer_fields.yaml",
+			contains: []string{`layers[0]: name is required`, `layers[1] ("handlers"): path is required`},
+		},
+		{
+			name:     "duplicate layer name",
+			file:     "invalid_duplicate_layer_name.yaml",
+			contains: []string{`duplicate layer name "domain"`},
+		},
+		{
+			name:     "unknown top-level field",
+			file:     "invalid_unknown_field.yaml",
+			contains: []string{"layer"},
+		},
+		{
+			name:     "empty and invalid imports",
+			file:     "invalid_empty_imports.yaml",
+			contains: []string{
+				"forbid_imports[0] must not be empty",
+				"allow_imports[0] must not be empty",
+				`allow_imports[1] "..." is not a valid import pattern`,
+			},
+		},
+		{
+			name:     "invalid require_files patterns",
+			file:     "invalid_glob_pattern.yaml",
+			contains: []string{
+				"require_files[0] must not be empty",
+				`require_files[1] "[unclosed" is not a valid glob pattern`,
+			},
+		},
+		{
+			name:     "malformed yaml syntax",
+			file:     "invalid_syntax.yaml",
+			contains: []string{"parsing"},
+		},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(fixturesDir, tc.file)
+			_, err := Load(path)
+			if err == nil {
+				t.Fatalf("Load(%s) expected error, got nil", tc.file)
+			}
+			for _, want := range tc.contains {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("Load(%s) error = %q, want substring %q", tc.file, err.Error(), want)
+				}
+			}
+		})
+	}
+}
+
+func TestLoadEdgeCases(t *testing.T) {
+	t.Run("missing file returns not exist error", func(t *testing.T) {
+		_, err := Load(filepath.Join(t.TempDir(), "does-not-exist.yaml"))
+		if !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected os.ErrNotExist, got %v", err)
+		}
+	})
+
+	t.Run("empty file is rejected", func(t *testing.T) {
+		_, err := loadFromString(t, "")
+		if err == nil {
+			t.Fatal("expected error for empty config file, got nil")
+		}
+	})
+
+	t.Run("multiple yaml documents are rejected", func(t *testing.T) {
+		_, err := loadFromString(t, `version: 1
+layers:
+  - name: a
+    path: internal/a
+---
+version: 1
+layers:
+  - name: b
+    path: internal/b
+`)
+		if err == nil {
+			t.Fatal("expected error for multi-document YAML, got nil")
+		}
+	})
+
+	t.Run("duplicate keys are rejected", func(t *testing.T) {
+		_, err := loadFromString(t, `version: 1
+version: 1
+layers:
+  - name: domain
+    path: internal/domain
+`)
+		if err == nil {
+			t.Fatal("expected error for duplicate YAML keys, got nil")
+		}
+	})
+
+	t.Run("unknown field on layer is rejected", func(t *testing.T) {
+		_, err := loadFromString(t, `version: 1
+layers:
+  - name: domain
+    path: internal/domain
+    forbid_import:
+      - database/sql
+`)
+		if err == nil {
+			t.Fatal("expected error for unknown layer field, got nil")
+		}
+	})
+
+	t.Run("nil config fails Validate", func(t *testing.T) {
+		var cfg *Config
+		if err := cfg.Validate(); err == nil {
+			t.Fatal("expected error for nil config, got nil")
 		}
 	})
 }
