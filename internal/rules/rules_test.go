@@ -684,6 +684,169 @@ func TestFixtureRepos(t *testing.T) {
 	})
 }
 
+func TestCheckForFilesFilter(t *testing.T) {
+	t.Run("limits import and file checks to touched files only", func(t *testing.T) {
+		repoDir, err := filepath.Abs(filepath.Join("..", "..", "testdata", "repos", "violations"))
+		if err != nil {
+			t.Fatalf("abs path: %v", err)
+		}
+		t.Chdir(repoDir)
+
+		cfg, err := config.Load("curb.yaml")
+		if err != nil {
+			t.Fatalf("config.Load: %v", err)
+		}
+
+		// Clean handler file should produce zero violations even though other files violate rules.
+		forbidV, err := CheckForbidImportsForFiles(cfg, []string{"internal/handlers/handler.go"})
+		if err != nil {
+			t.Fatalf("CheckForbidImportsForFiles: %v", err)
+		}
+		allowV, err := CheckAllowImportsForFiles(cfg, []string{"internal/handlers/handler.go"})
+		if err != nil {
+			t.Fatalf("CheckAllowImportsForFiles: %v", err)
+		}
+		fileV, err := CheckRequireFilesForFiles(cfg, []string{"internal/handlers/handler.go"})
+		if err != nil {
+			t.Fatalf("CheckRequireFilesForFiles: %v", err)
+		}
+		if len(forbidV) != 0 || len(allowV) != 0 || len(fileV) != 0 {
+			t.Fatalf("expected no violations for clean touched file, got forbid=%+v allow=%+v files=%+v", forbidV, allowV, fileV)
+		}
+
+		// Touching domain/user.go (with ./ prefix, abs path, duplicate, and missing path) checks only that file.
+		absUser := filepath.Join(repoDir, "internal", "domain", "user.go")
+		files := []string{
+			"./internal/domain/user.go",
+			absUser,
+			"internal/domain/deleted.go",
+			"internal/domainextra/ignored.go",
+		}
+		forbidV, err = CheckForbidImportsForFiles(cfg, files)
+		if err != nil {
+			t.Fatalf("CheckForbidImportsForFiles: %v", err)
+		}
+		if len(forbidV) != 3 {
+			t.Fatalf("expected 3 forbid violations for domain/user.go, got %d: %+v", len(forbidV), forbidV)
+		}
+		allowV, err = CheckAllowImportsForFiles(cfg, files)
+		if err != nil {
+			t.Fatalf("CheckAllowImportsForFiles: %v", err)
+		}
+		if len(allowV) != 1 || allowV[0].Import != "github.com/example/app/internal/store" {
+			t.Fatalf("unexpected allow violations: %+v", allowV)
+		}
+		fileV, err = CheckRequireFilesForFiles(cfg, files)
+		if err != nil {
+			t.Fatalf("CheckRequireFilesForFiles: %v", err)
+		}
+		if len(fileV) != 0 {
+			t.Fatalf("expected no require_files violations when features was not touched, got %+v", fileV)
+		}
+
+		// Touching billing.go checks only internal/features/billing.
+		fileV, err = CheckRequireFilesForFiles(cfg, []string{"internal/features/billing/billing.go"})
+		if err != nil {
+			t.Fatalf("CheckRequireFilesForFiles: %v", err)
+		}
+		if len(fileV) != 2 {
+			t.Fatalf("expected 2 require_files violations for billing, got %d: %+v", len(fileV), fileV)
+		}
+	})
+
+	t.Run("empty file list checks nothing", func(t *testing.T) {
+		repoDir, err := filepath.Abs(filepath.Join("..", "..", "testdata", "repos", "violations"))
+		if err != nil {
+			t.Fatalf("abs path: %v", err)
+		}
+		t.Chdir(repoDir)
+
+		cfg, err := config.Load("curb.yaml")
+		if err != nil {
+			t.Fatalf("config.Load: %v", err)
+		}
+
+		forbidV, err := CheckForbidImportsForFiles(cfg, []string{})
+		if err != nil {
+			t.Fatalf("CheckForbidImportsForFiles: %v", err)
+		}
+		allowV, err := CheckAllowImportsForFiles(cfg, []string{})
+		if err != nil {
+			t.Fatalf("CheckAllowImportsForFiles: %v", err)
+		}
+		fileV, err := CheckRequireFilesForFiles(cfg, []string{})
+		if err != nil {
+			t.Fatalf("CheckRequireFilesForFiles: %v", err)
+		}
+		if len(forbidV) != 0 || len(allowV) != 0 || len(fileV) != 0 {
+			t.Fatalf("expected no violations for empty file list, got forbid=%+v allow=%+v files=%+v", forbidV, allowV, fileV)
+		}
+	})
+
+	t.Run("skips excluded subdirectories in require_files filter mode", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, filepath.Join(root, "sub", "testdata", "fixture.go"), "package fixture\n")
+		writeTestFile(t, filepath.Join(root, "vendor", "dep", "dep.go"), "package dep\n")
+		writeTestFile(t, filepath.Join(root, ".hidden", "h.go"), "package hidden\n")
+		writeTestFile(t, filepath.Join(root, "_draft", "d.go"), "package draft\n")
+
+		cfg := &config.Config{
+			Version: 1,
+			Layers: []config.Layer{
+				{
+					Name:         "features",
+					Path:         root,
+					RequireFiles: config.FileRule{Files: []string{"doc.go"}},
+				},
+			},
+		}
+
+		fileV, err := CheckRequireFilesForFiles(cfg, []string{
+			filepath.Join(root, "sub", "testdata", "fixture.go"),
+			filepath.Join(root, "vendor", "dep", "dep.go"),
+			filepath.Join(root, ".hidden", "h.go"),
+			filepath.Join(root, "_draft", "d.go"),
+		})
+		if err != nil {
+			t.Fatalf("CheckRequireFilesForFiles: %v", err)
+		}
+		if len(fileV) != 0 {
+			t.Fatalf("expected excluded dirs to be skipped, got %+v", fileV)
+		}
+	})
+
+	t.Run("skips untouched violating package directory and avoids parsing untouched broken files", func(t *testing.T) {
+		root := t.TempDir()
+		// Intentionally invalid Go syntax in an untouched file; filtered mode must not parse it.
+		writeTestFile(t, filepath.Join(root, "broken.go"), "not valid go {{{")
+		writeTestFile(t, filepath.Join(root, "clean.go"), "package pkg\n\nimport \"context\"\n")
+
+		cfg := &config.Config{
+			Version: 1,
+			Layers: []config.Layer{
+				{
+					Name:          "pkg",
+					Path:          root,
+					ForbidImports: config.ImportRule{Imports: []string{"os/exec"}},
+					AllowImports:  config.ImportRule{Imports: []string{"context"}},
+				},
+			},
+		}
+
+		forbidV, err := CheckForbidImportsForFiles(cfg, []string{filepath.Join(root, "clean.go")})
+		if err != nil {
+			t.Fatalf("unexpected error (should not parse untouched broken.go): %v", err)
+		}
+		allowV, err := CheckAllowImportsForFiles(cfg, []string{filepath.Join(root, "clean.go")})
+		if err != nil {
+			t.Fatalf("unexpected error (should not parse untouched broken.go): %v", err)
+		}
+		if len(forbidV) != 0 || len(allowV) != 0 {
+			t.Fatalf("expected no violations, got forbid=%+v allow=%+v", forbidV, allowV)
+		}
+	})
+}
+
 func TestPerRuleFixHints(t *testing.T) {
 	root := t.TempDir()
 	writeTestFile(t, filepath.Join(root, "svc.go"), `package svc
