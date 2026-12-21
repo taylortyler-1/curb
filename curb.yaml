@@ -3,6 +3,68 @@ layers:
   - name: config
     path: internal/config
     forbid_imports:
-      - internal/rules
-      - os/exec
-    fix_hint: "The config package should only parse YAML and have no dependencies on rules or exec."
+      imports:
+        - internal/rules
+        - internal/scaffold
+        - os/exec
+      fix_hint: "The config package should only parse and validate YAML and have no dependencies on rules, scaffold, or exec."
+    allow_imports:
+      imports:
+        - fmt
+        - go.yaml.in/yaml/v4
+        - os
+        - path/filepath
+        - strings
+      fix_hint: "Keep internal/config minimal: only approved stdlib packages and go.yaml.in/yaml/v4 are allowed."
+    require_files:
+      files:
+        - "*_test.go"
+      fix_hint: "Every package under internal/config must have unit tests (*_test.go)."
+
+  - name: rules
+    path: internal/rules
+    forbid_imports:
+      imports:
+        - internal/scaffold
+        - os/exec
+      fix_hint: "Rule checks must stay pure and not depend on scaffold or os/exec."
+    allow_imports:
+      imports:
+        - errors
+        - fmt
+        - github.com/taylortyler-1/curb/internal/config
+        - go/ast
+        - go/parser
+        - go/token
+        - io/fs
+        - os
+        - path/filepath
+        - strconv
+        - strings
+      fix_hint: "Keep internal/rules self-contained: only approved stdlib packages and internal/config are allowed."
+    require_files:
+      files:
+        - "*_test.go"
+      fix_hint: "Every package under internal/rules must have unit tests (*_test.go)."
+
+  - name: scaffold
+    path: internal/scaffold
+    forbid_imports:
+      imports:
+        - internal/config
+        - internal/rules
+        - os/exec
+      fix_hint: "The scaffold package should only write starter files and stay independent of config, rules, and exec."
+    allow_imports:
+      imports:
+        - errors
+        - os
+        - path/filepath
+      fix_hint: "Keep internal/scaffold minimal: only errors, os, and path/filepath are allowed."
+
+  - name: cli
+    path: cmd/curb
+    require_files:
+      files:
+        - "*_test.go"
+      fix_hint: "Keep CLI subcommands covered by unit tests (*_test.go)."
