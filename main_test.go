@@ -384,3 +384,97 @@ func TestRunDispatch(t *testing.T) {
 		}
 	})
 }
+
+func TestRunInit(t *testing.T) {
+	t.Run("defaults to claude-code", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Chdir(dir)
+
+		var stdout, stderr bytes.Buffer
+		if code := runInit(nil, &stdout, &stderr); code != 0 {
+			t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, stderr.String())
+		}
+		if !strings.Contains(stdout.String(), ".claude/settings.json") {
+			t.Fatalf("expected Claude Code snippet, got:\n%s", stdout.String())
+		}
+		if _, err := os.Stat(filepath.Join(dir, "curb.yaml")); err != nil {
+			t.Fatalf("expected curb.yaml to be created: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "scripts", "curb-stop-hook.sh")); err != nil {
+			t.Fatalf("expected stop hook script to be created: %v", err)
+		}
+	})
+
+	t.Run("supports --agent alias for cursor and codex", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Chdir(dir)
+
+		var stdout, stderr bytes.Buffer
+		if code := runInit([]string{"--agent", "cursor"}, &stdout, &stderr); code != 0 {
+			t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, stderr.String())
+		}
+		if !strings.Contains(stdout.String(), ".cursor/hooks.json") {
+			t.Fatalf("expected Cursor snippet, got:\n%s", stdout.String())
+		}
+		data, err := os.ReadFile(filepath.Join(dir, "scripts", "curb-stop-hook.sh"))
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		if !strings.Contains(string(data), "(aborted|error)") {
+			t.Fatalf("expected Cursor script status check, got:\n%s", string(data))
+		}
+	})
+
+	t.Run("pre-commit defaults script to .git/hooks/pre-commit", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Chdir(dir)
+
+		var stdout, stderr bytes.Buffer
+		if code := runInit([]string{"--platform", "pre-commit"}, &stdout, &stderr); code != 0 {
+			t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, stderr.String())
+		}
+		data, err := os.ReadFile(filepath.Join(dir, ".git", "hooks", "pre-commit"))
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		if !strings.Contains(string(data), "--staged") || !strings.Contains(string(data), "--exit-code 1") {
+			t.Fatalf("unexpected pre-commit script:\n%s", string(data))
+		}
+	})
+
+	t.Run("ci skips hook script creation and prints workflow", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Chdir(dir)
+
+		var stdout, stderr bytes.Buffer
+		if code := runInit([]string{"--platform", "ci"}, &stdout, &stderr); code != 0 {
+			t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, stderr.String())
+		}
+		if _, err := os.Stat(filepath.Join(dir, "scripts", "curb-stop-hook.sh")); !os.IsNotExist(err) {
+			t.Fatalf("expected no hook script for ci, got err=%v", err)
+		}
+		if !strings.Contains(stdout.String(), ".github/workflows/curb.yml") {
+			t.Fatalf("expected CI workflow snippet, got:\n%s", stdout.String())
+		}
+	})
+
+	t.Run("rejects conflicting --platform and --agent", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if code := runInit([]string{"--platform", "cursor", "--agent", "codex"}, &stdout, &stderr); code != 2 {
+			t.Fatalf("exit code = %d, want 2", code)
+		}
+		if !strings.Contains(stderr.String(), "disagree") {
+			t.Fatalf("unexpected stderr: %q", stderr.String())
+		}
+	})
+
+	t.Run("rejects unknown --platform", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if code := runInit([]string{"--platform", "invalid"}, &stdout, &stderr); code != 2 {
+			t.Fatalf("exit code = %d, want 2", code)
+		}
+		if !strings.Contains(stderr.String(), "unsupported platform") {
+			t.Fatalf("unexpected stderr: %q", stderr.String())
+		}
+	})
+}

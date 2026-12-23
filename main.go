@@ -295,8 +295,11 @@ func splitFilesFlag(raw string) []string {
 func runInit(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	validPlatforms := strings.Join(scaffold.SupportedPlatforms(), ", ")
 	configPath := fs.String("config", "curb.yaml", "path to write starter curb config")
-	scriptPath := fs.String("script", "scripts/curb-stop-hook.sh", "path to write Stop hook script")
+	scriptPath := fs.String("script", "", "path to write hook script (defaults based on --platform)")
+	platformFlag := fs.String("platform", "", fmt.Sprintf("target platform/agent (%s)", validPlatforms))
+	agentFlag := fs.String("agent", "", "alias for --platform")
 	force := fs.Bool("force", false, "overwrite existing files")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -307,6 +310,33 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 	if fs.NArg() > 0 {
 		fmt.Fprintf(stderr, "curb init: unexpected arguments: %s\n", strings.Join(fs.Args(), " "))
 		return 2
+	}
+
+	var hasPlatform, hasAgent, hasScript bool
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "platform":
+			hasPlatform = true
+		case "agent":
+			hasAgent = true
+		case "script":
+			hasScript = true
+		}
+	})
+
+	platform, err := resolveInitPlatform(hasPlatform, *platformFlag, hasAgent, *agentFlag)
+	if err != nil {
+		fmt.Fprintf(stderr, "curb init: %v\n", err)
+		return 2
+	}
+
+	targetScript := *scriptPath
+	if !hasScript {
+		targetScript, err = scaffold.DefaultScriptPath(platform)
+		if err != nil {
+			fmt.Fprintf(stderr, "curb init: %v\n", err)
+			return 2
+		}
 	}
 
 	created, err := scaffold.WriteConfig(*configPath, *force)
@@ -320,35 +350,45 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "curb: %s already exists, skipping\n", *configPath)
 	}
 
-	created, err = scaffold.WriteHookScript(*scriptPath, *force)
+	if targetScript != "" && platform != "ci" {
+		created, err = scaffold.WriteHookScriptForPlatform(targetScript, platform, *force)
+		if err != nil {
+			fmt.Fprintf(stderr, "curb init: %v\n", err)
+			return 1
+		}
+		if created {
+			fmt.Fprintf(stdout, "curb: created %s\n", targetScript)
+		} else {
+			fmt.Fprintf(stdout, "curb: %s already exists, skipping\n", targetScript)
+		}
+	}
+
+	snippet, err := scaffold.SetupSnippet(platform, targetScript)
 	if err != nil {
 		fmt.Fprintf(stderr, "curb init: %v\n", err)
 		return 1
 	}
-	if created {
-		fmt.Fprintf(stdout, "curb: created %s\n", *scriptPath)
-	} else {
-		fmt.Fprintf(stdout, "curb: %s already exists, skipping\n", *scriptPath)
-	}
-
-	fmt.Fprintf(stdout, `
-Next step: wire the Stop hook into your agent config.
-
-Claude Code (.claude/settings.json):
-{
-  "hooks": {
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "./%s"
-          }
-        ]
-      }
-    ]
-  }
-}
-`, *scriptPath)
+	fmt.Fprint(stdout, snippet)
 	return 0
+}
+
+func resolveInitPlatform(hasPlatform bool, platformVal string, hasAgent bool, agentVal string) (string, error) {
+	if hasPlatform && hasAgent {
+		p, err := scaffold.NormalizePlatform(platformVal)
+		if err != nil {
+			return "", err
+		}
+		a, err := scaffold.NormalizePlatform(agentVal)
+		if err != nil {
+			return "", err
+		}
+		if p != a {
+			return "", fmt.Errorf("--platform %q and --agent %q disagree; pass only one", platformVal, agentVal)
+		}
+		return p, nil
+	}
+	if hasAgent {
+		return scaffold.NormalizePlatform(agentVal)
+	}
+	return scaffold.NormalizePlatform(platformVal)
 }
