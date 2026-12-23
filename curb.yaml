@@ -59,9 +59,11 @@ layers:
     allow_imports:
       imports:
         - errors
+        - fmt
         - os
         - path/filepath
-      fix_hint: "Keep internal/scaffold minimal: only errors, os, and path/filepath are allowed."
+        - strings
+      fix_hint: "Keep internal/scaffold minimal: only errors, fmt, os, path/filepath, and strings are allowed."
     require_files:
       files:
         - "*_test.go"

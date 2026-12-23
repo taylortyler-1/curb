@@ -2,9 +2,22 @@ package scaffold
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
+
+const DefaultPlatform = "claude-code"
+
+var supportedPlatforms = []string{
+	"claude-code",
+	"cursor",
+	"gemini",
+	"codex",
+	"pre-commit",
+	"ci",
+}
 
 const starterConfig = `version: 1
 layers:
@@ -16,7 +29,7 @@ layers:
     fix_hint: "Keep transport and database details out of internal/domain. Move them to internal/handlers or internal/store."
 `
 
-const starterHookScript = `#!/usr/bin/env bash
+const stopHookScriptTemplate = `#!/usr/bin/env bash
 set -euo pipefail
 
 # Read stdin (hook payload) and avoid infinite loops if already inside a Stop hook retry.
@@ -37,12 +50,254 @@ else
 fi
 `
 
+const cursorHookScript = `#!/usr/bin/env bash
+set -euo pipefail
+
+# Read stdin (Cursor stop hook JSON payload).
+input="$(cat)"
+# Skip when the generation was aborted or errored.
+if grep -qE '"status":[[:space:]]*"(aborted|error)"' <<< "$input"; then
+  exit 0
+fi
+
+# Skip if curb.yaml isn't present.
+if [ ! -f curb.yaml ]; then
+  exit 0
+fi
+
+if command -v curb >/dev/null 2>&1; then
+  curb check --changed --config curb.yaml --exit-code 2
+else
+  go tool curb check --changed --config curb.yaml --exit-code 2
+fi
+`
+
+const preCommitHookScript = `#!/usr/bin/env bash
+set -euo pipefail
+
+# Skip if curb.yaml isn't present.
+if [ ! -f curb.yaml ]; then
+  exit 0
+fi
+
+if command -v curb >/dev/null 2>&1; then
+  curb check --staged --config curb.yaml --exit-code 1
+else
+  go tool curb check --staged --config curb.yaml --exit-code 1
+fi
+`
+
+// SupportedPlatforms returns the list of valid platform names for curb init.
+func SupportedPlatforms() []string {
+	out := make([]string, len(supportedPlatforms))
+	copy(out, supportedPlatforms)
+	return out
+}
+
+// NormalizePlatform validates and normalizes a platform/agent name.
+// An empty string resolves to DefaultPlatform ("claude-code").
+func NormalizePlatform(name string) (string, error) {
+	normalized := strings.ToLower(strings.TrimSpace(name))
+	if normalized == "" {
+		return DefaultPlatform, nil
+	}
+	for _, p := range supportedPlatforms {
+		if normalized == p {
+			return p, nil
+		}
+	}
+	return "", fmt.Errorf("unsupported platform %q (valid: %s)", name, strings.Join(supportedPlatforms, ", "))
+}
+
+// DefaultScriptPath returns the default hook script path for a platform.
+// It returns an empty string for platforms that do not use a local hook script (e.g. "ci").
+func DefaultScriptPath(platform string) (string, error) {
+	p, err := NormalizePlatform(platform)
+	if err != nil {
+		return "", err
+	}
+	switch p {
+	case "pre-commit":
+		return filepath.ToSlash(filepath.Join(".git", "hooks", "pre-commit")), nil
+	case "ci":
+		return "", nil
+	default:
+		return "scripts/curb-stop-hook.sh", nil
+	}
+}
+
+// HookScript returns the generated hook script contents for a platform.
+// It returns an empty string for "ci".
+func HookScript(platform string) (string, error) {
+	p, err := NormalizePlatform(platform)
+	if err != nil {
+		return "", err
+	}
+	switch p {
+	case "claude-code", "gemini", "codex":
+		return stopHookScriptTemplate, nil
+	case "cursor":
+		return cursorHookScript, nil
+	case "pre-commit":
+		return preCommitHookScript, nil
+	case "ci":
+		return "", nil
+	default:
+		return "", fmt.Errorf("unsupported platform %q", platform)
+	}
+}
+
+// SetupSnippet returns the copy-pasteable configuration instructions for a platform.
+func SetupSnippet(platform, scriptPath string) (string, error) {
+	p, err := NormalizePlatform(platform)
+	if err != nil {
+		return "", err
+	}
+	cmd := "./" + strings.TrimPrefix(filepath.ToSlash(scriptPath), "./")
+
+	switch p {
+	case "claude-code":
+		return fmt.Sprintf(`
+Next step: wire the Stop hook into your agent config.
+
+Claude Code (.claude/settings.json):
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": %q
+          }
+        ]
+      }
+    ]
+  }
+}
+`, cmd), nil
+
+	case "cursor":
+		return fmt.Sprintf(`
+Next step: wire the stop hook into your agent config.
+Note: Cursor's stop hook is observational; violations are reported to the Hooks output channel.
+
+Cursor (.cursor/hooks.json):
+{
+  "version": 1,
+  "hooks": {
+    "stop": [
+      {
+        "command": %q,
+        "timeout": 15
+      }
+    ]
+  }
+}
+`, cmd), nil
+
+	case "gemini":
+		return fmt.Sprintf(`
+Next step: wire the AfterAgent hook into your agent config.
+The script keeps stdout empty and exits with code 2 on violations so stderr is returned to Gemini CLI.
+
+Gemini CLI (.gemini/settings.json):
+{
+  "hooks": {
+    "AfterAgent": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "name": "curb-check",
+            "type": "command",
+            "command": %q
+          }
+        ]
+      }
+    ]
+  }
+}
+`, cmd), nil
+
+	case "codex":
+		return fmt.Sprintf(`
+Next step: wire the Stop hook into your agent config (and trust it via /hooks in Codex CLI).
+The script exits with code 2 on violations so stderr is fed back to Codex to continue the turn.
+
+Codex CLI (.codex/hooks.json):
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": %q,
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}
+`, cmd), nil
+
+	case "pre-commit":
+		return fmt.Sprintf(`
+Next step: the pre-commit hook runs curb on staged files before each commit.
+Verify it is executable:
+
+  chmod +x %s
+`, filepath.ToSlash(scriptPath)), nil
+
+	case "ci":
+		return `
+Next step: add this workflow to .github/workflows/curb.yml:
+
+name: curb
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  curb:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Validate curb.yaml
+        run: go run github.com/taylortyler-1/curb@latest validate
+      - name: Run curb architecture checks
+        run: go run github.com/taylortyler-1/curb@latest check
+`, nil
+
+	default:
+		return "", fmt.Errorf("unsupported platform %q", platform)
+	}
+}
+
 func WriteConfig(path string, force bool) (created bool, err error) {
 	return writeFile(path, []byte(starterConfig), 0644, force)
 }
 
 func WriteHookScript(path string, force bool) (created bool, err error) {
-	return writeFile(path, []byte(starterHookScript), 0755, force)
+	return WriteHookScriptForPlatform(path, DefaultPlatform, force)
+}
+
+func WriteHookScriptForPlatform(path, platform string, force bool) (created bool, err error) {
+	script, err := HookScript(platform)
+	if err != nil {
+		return false, err
+	}
+	if script == "" {
+		return false, nil
+	}
+	return writeFile(path, []byte(script), 0755, force)
 }
 
 func writeFile(path string, content []byte, perm os.FileMode, force bool) (bool, error) {

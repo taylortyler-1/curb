@@ -162,8 +162,8 @@ func TestWriteHookScript(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Stat: %v", err)
 		}
-		if string(mustReadFile(t, path)) != starterHookScript {
-			t.Fatal("expected script contents to match starterHookScript")
+		if string(mustReadFile(t, path)) != stopHookScriptTemplate {
+			t.Fatal("expected script contents to match stopHookScriptTemplate")
 		}
 		if info.Mode().Perm()&0100 == 0 {
 			t.Fatalf("expected overwritten script to remain executable, got %v", info.Mode().Perm())
@@ -189,4 +189,123 @@ func mustReadFile(t *testing.T, path string) []byte {
 		t.Fatalf("ReadFile %s: %v", path, err)
 	}
 	return data
+}
+
+func TestNormalizePlatform(t *testing.T) {
+	t.Run("defaults empty to claude-code", func(t *testing.T) {
+		got, err := NormalizePlatform("  ")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "claude-code" {
+			t.Fatalf("got %q, want claude-code", got)
+		}
+	})
+
+	t.Run("normalizes supported platforms case-insensitively", func(t *testing.T) {
+		for _, want := range SupportedPlatforms() {
+			got, err := NormalizePlatform(" " + strings.ToUpper(want) + " ")
+			if err != nil {
+				t.Errorf("NormalizePlatform(%q): %v", want, err)
+			}
+			if got != want {
+				t.Errorf("NormalizePlatform(%q) = %q, want %q", want, got, want)
+			}
+		}
+	})
+
+	t.Run("rejects unknown platform", func(t *testing.T) {
+		_, err := NormalizePlatform("unknown-agent")
+		if err == nil {
+			t.Fatal("expected error for unknown platform, got nil")
+		}
+		if !strings.Contains(err.Error(), "unsupported platform") {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+}
+
+func TestPlatformScriptsAndSnippets(t *testing.T) {
+	cases := []struct {
+		platform      string
+		wantScript    string
+		wantNotScript string
+		wantDefault   string
+		wantSnippet   string
+	}{
+		{
+			platform:    "claude-code",
+			wantScript:  "stop_hook_active",
+			wantDefault: "scripts/curb-stop-hook.sh",
+			wantSnippet: ".claude/settings.json",
+		},
+		{
+			platform:      "cursor",
+			wantScript:    "(aborted|error)",
+			wantNotScript: "stop_hook_active",
+			wantDefault:   "scripts/curb-stop-hook.sh",
+			wantSnippet:   ".cursor/hooks.json",
+		},
+		{
+			platform:    "gemini",
+			wantScript:  "stop_hook_active",
+			wantDefault: "scripts/curb-stop-hook.sh",
+			wantSnippet: ".gemini/settings.json",
+		},
+		{
+			platform:    "codex",
+			wantScript:  "stop_hook_active",
+			wantDefault: "scripts/curb-stop-hook.sh",
+			wantSnippet: ".codex/hooks.json",
+		},
+		{
+			platform:      "pre-commit",
+			wantScript:    "check --staged --config curb.yaml --exit-code 1",
+			wantNotScript: "stop_hook_active",
+			wantDefault:   ".git/hooks/pre-commit",
+			wantSnippet:   "chmod +x",
+		},
+		{
+			platform:    "ci",
+			wantDefault: "",
+			wantSnippet: ".github/workflows/curb.yml",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.platform, func(t *testing.T) {
+			defPath, err := DefaultScriptPath(tc.platform)
+			if err != nil {
+				t.Fatalf("DefaultScriptPath: %v", err)
+			}
+			if defPath != tc.wantDefault {
+				t.Fatalf("DefaultScriptPath = %q, want %q", defPath, tc.wantDefault)
+			}
+
+			script, err := HookScript(tc.platform)
+			if err != nil {
+				t.Fatalf("HookScript: %v", err)
+			}
+			if tc.platform == "ci" {
+				if script != "" {
+					t.Fatalf("expected empty script for ci, got:\n%s", script)
+				}
+			} else {
+				if !strings.Contains(script, tc.wantScript) {
+					t.Errorf("script missing %q:\n%s", tc.wantScript, script)
+				}
+				if tc.wantNotScript != "" && strings.Contains(script, tc.wantNotScript) {
+					t.Errorf("script should not contain %q:\n%s", tc.wantNotScript, script)
+				}
+			}
+
+			snippet, err := SetupSnippet(tc.platform, defPath)
+			if err != nil {
+				t.Fatalf("SetupSnippet: %v", err)
+			}
+			if !strings.Contains(snippet, tc.wantSnippet) {
+				t.Errorf("snippet missing %q:\n%s", tc.wantSnippet, snippet)
+			}
+		})
+	}
 }
