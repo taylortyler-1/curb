@@ -86,7 +86,7 @@ homebrew_casks:
     description: "Lightweight Go CLI that enforces architecture boundaries for AI coding agents and CI."
     hooks:
       post:
-        install: |
-          if OS.mac?
-            system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{staged_path}/curb"]
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/curb"]
           end
