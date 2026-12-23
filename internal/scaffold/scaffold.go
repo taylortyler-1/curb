@@ -30,7 +30,11 @@ if [ ! -f curb.yaml ]; then
   exit 0
 fi
 
-go tool curb check --changed --config curb.yaml --exit-code 2
+if command -v curb >/dev/null 2>&1; then
+  curb check --changed --config curb.yaml --exit-code 2
+else
+  go tool curb check --changed --config curb.yaml --exit-code 2
+fi
 `
 
 func WriteConfig(path string, force bool) (created bool, err error) {
