@@ -8,19 +8,67 @@ violation, it prints a clear, agent-ready message (with an optional
 Built for Claude Code Stop hooks today and pre-commit or CI gates
 alongside them.
 
+```text
+> Agent edits internal/domain/user.go (adds `import "database/sql"`)
+
+Stop hook: ./scripts/curb-stop-hook.sh (exit code 2)
+internal/domain/user.go:4:2: [domain] forbidden import "database/sql"
+  Fix: Keep transport and database details out of internal/domain. Move them to internal/handlers or internal/store.
+
+> Agent moves SQL query to internal/store/user_store.go and retries
+
+Stop hook: ./scripts/curb-stop-hook.sh (exit code 0)
+```
+
+## Why `curb`?
+
+- **Deterministic hooks vs. `CLAUDE.md` drift:** Prose instructions in `CLAUDE.md` or system prompts get ignored, compacted away, or forgotten on long runs. `curb` enforces the same executable rules from `curb.yaml` on every agent stop, pre-commit hook, and CI run—and feeds actionable `Fix:` hints straight back when a boundary is crossed.
+- **Complements `golangci-lint`:** `golangci-lint` owns general Go correctness, style, and static analysis. `curb` owns fast, repo-specific architectural contracts—layer import boundaries, required package layouts, and agent-ready remediation hints—with zero heavy type-checking so hooks stay instant.
+
 ## Installation
 
-Add `curb` to a Go module as a tool dependency (Go 1.24+):
+### Homebrew (macOS & Linux)
+
+```sh
+brew install --cask taylortyler-1/tap/curb
+```
+
+### Prebuilt GitHub Release Binaries
+
+Download the latest archive for macOS, Linux, or Windows from the [GitHub Releases](https://github.com/taylortyler-1/curb/releases) page, extract `curb`, and place it on your `PATH`.
+
+### Zero-install via `go run`
+
+Try `curb` without installing anything or touching `go.mod`:
+
+```sh
+go run github.com/taylortyler-1/curb@latest check
+```
+
+### Global Install via `go install`
+
+```sh
+go install github.com/taylortyler-1/curb@latest
+```
+
+### Project Tool Dependency (`go get -tool`, Go 1.24+)
+
+Pin `curb` inside your Go module so every contributor and CI job uses the same version:
 
 ```sh
 go get -tool github.com/taylortyler-1/curb@latest
 go tool curb --help
 ```
 
-Or install it globally with `go install`:
+## Quick Start with Your Agent
 
-```sh
-go install github.com/taylortyler-1/curb@latest
+Paste this prompt into Claude Code, Cursor, or Codex to have it inspect your repo and set up an initial `curb.yaml`:
+
+```text
+Inspect this repository's Go package layout and existing boundaries (e.g. domain, handlers, store, services, features).
+Run `curb init` (or `go run github.com/taylortyler-1/curb@latest init`) to scaffold `curb.yaml` and `scripts/curb-stop-hook.sh`,
+then edit `curb.yaml` to enforce our real layer import boundaries (`forbid_imports` / `allow_imports`) and any consistent package file layouts (`require_files`), with clear `fix_hint` messages tailored to this repo.
+Finish by running `curb validate` and `curb check` and showing me any violations you found.
 ```
 
 ## Commands
@@ -30,7 +78,7 @@ go install github.com/taylortyler-1/curb@latest
 Sets up curb in a repository in one step:
 
 - Creates a starter `curb.yaml` if one does not already exist.
-- Creates an executable Stop hook script at `scripts/curb-stop-hook.sh` if one does not already exist.
+- Creates an executable Stop hook script at `scripts/curb-stop-hook.sh` (preferring `curb` on `PATH` and falling back to `go tool curb`) if one does not already exist.
 - Prints a copy-pasteable JSON snippet showing how to wire the hook into Claude Code (`.claude/settings.json`).
 
 Existing files are left alone unless you pass `--force`.
@@ -108,6 +156,34 @@ chmod +x .git/hooks/pre-commit
 ```
 
 If you run `curb` via Go rather than an installed binary, replace the last line with `go tool curb check --staged --config curb.yaml` (or `go run . check --staged --config curb.yaml` inside this repo).
+
+## GitHub Actions CI
+
+Run `curb` in CI so pull requests are checked against the same `curb.yaml` rules as local hooks:
+
+```yaml
+name: curb
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  curb:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Validate curb.yaml
+        run: go run github.com/taylortyler-1/curb@latest validate
+      - name: Run curb architecture checks
+        run: go run github.com/taylortyler-1/curb@latest check
+```
+
+If `curb` is pinned in `go.mod` via `go get -tool`, replace `go run github.com/taylortyler-1/curb@latest` with `go tool curb`.
 
 ## Rules
 
