@@ -74,23 +74,19 @@ release:
     go install github.com/taylortyler-1/curb@{{ .Tag }}
     ```
 
-# Expand to Homebrew when ready by creating a `homebrew-tap` repo,
-# adding a `HOMEBREW_TAP_GITHUB_TOKEN` secret to GitHub Actions, and
-# uncommenting the block below:
-#
-# homebrew_casks:
-#   - name: curb
-#     ids:
-#       - curb
-#     repository:
-#       owner: taylortyler-1
-#       name: homebrew-tap
-#       token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
-#     homepage: "https://github.com/taylortyler-1/curb"
-#     description: "Lightweight Go CLI that enforces architecture boundaries for AI coding agents and CI."
-#     hooks:
-#       post:
-#         install: |
-#           if OS.mac?
-#             system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{staged_path}/curb"]
-#           end
+homebrew_casks:
+  - name: curb
+    ids:
+      - curb
+    repository:
+      owner: taylortyler-1
+      name: homebrew-tap
+      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+    homepage: "https://github.com/taylortyler-1/curb"
+    description: "Lightweight Go CLI that enforces architecture boundaries for AI coding agents and CI."
+    hooks:
+      post:
+        install: |
+          if OS.mac?
+            system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{staged_path}/curb"]
+          end
