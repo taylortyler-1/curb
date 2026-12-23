@@ -86,7 +86,8 @@ Existing files are left alone unless you pass `--force`.
 Flags:
 
 - `--config` — Path for the starter config file (default: `curb.yaml`)
-- `--script` — Path for the Stop hook script (default: `scripts/curb-stop-hook.sh`)
+- `--platform` / `--agent` — Target coding agent or platform (`claude-code`, `cursor`, `gemini`, `codex`, `pre-commit`, `ci`; default: `claude-code`). Tailors both the generated hook script (exit code and stdin payload handling) and the printed setup snippet.
+- `--script` — Path for the hook script (default: `scripts/curb-stop-hook.sh`, `.git/hooks/pre-commit` for `pre-commit`, or none for `ci`)
 - `--force` — Overwrite existing files if they already exist (default: `false`)
 
 ### `curb check`
