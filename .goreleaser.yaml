@@ -81,7 +81,7 @@ homebrew_casks:
     repository:
       owner: taylortyler-1
       name: homebrew-tap
-      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
     homepage: "https://github.com/taylortyler-1/curb"
     description: "Lightweight Go CLI that enforces architecture boundaries for AI coding agents and CI."
     hooks:
