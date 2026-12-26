@@ -1,12 +1,13 @@
 # Curb
 
-curb is a lightweight Go CLI that keeps AI coding agents from driving
-off your architecture's rails. Define your layer boundaries, required
-files, and `fix_hint` instructions in `curb.yaml`. When curb finds a
+`curb` is a lightweight Go CLI that enforces executable architecture and
+production guardrails directly in the repository (`curb.yaml`), shared
+identically by human developers (pre-commit, CI) and coding agents
+(`Stop` / `PostToolUse` hooks). Define your layer boundaries, required
+files, and `fix_hint` instructions in `curb.yaml`. When `curb` finds a
 violation, it prints a clear, agent-ready message (with an optional
-`Fix:` hint) to `stderr` so an agent or CI check knows what to fix.
-Built for Claude Code Stop hooks today and pre-commit or CI gates
-alongside them.
+`Fix:` hint) to `stderr` so an agent or CI check knows exactly what to
+fix.
 
 ```text
 > Agent edits internal/domain/user.go (adds `import "database/sql"`)
@@ -22,8 +23,10 @@ Stop hook: ./scripts/curb-stop-hook.sh (exit code 0)
 
 ## Why `curb`?
 
-- **Deterministic hooks vs. `CLAUDE.md` drift:** Prose instructions in `CLAUDE.md` or system prompts get ignored, compacted away, or forgotten on long runs. `curb` enforces the same executable rules from `curb.yaml` on every agent stop, pre-commit hook, and CI run—and feeds actionable `Fix:` hints straight back when a boundary is crossed.
-- **Complements `golangci-lint`:** `golangci-lint` owns general Go correctness, style, and static analysis. `curb` owns fast, repo-specific architectural contracts—layer import boundaries, required package layouts, and agent-ready remediation hints—with zero heavy type-checking so hooks stay instant.
+- **Deterministic hooks vs. `CLAUDE.md` drift:** Prose instructions in `CLAUDE.md` or system prompts get ignored, compacted away, or forgotten on long runs. `curb` enforces the same executable rules from `curb.yaml` across every agent hook, pre-commit check, and CI run—feeding actionable `Fix:` hints straight back when a boundary is crossed.
+- **Complements, does not replace, existing tools:** Run alongside `golangci-lint`, `eslint`, `ruff`, `gitleaks`, `atlas`, and `go test`. Those tools own general correctness, style, and vulnerability scanning; `curb` owns fast, repo-specific architectural contracts, paved roads, diff invariants, and blast-radius controls with actionable `fix_hint`s and zero heavy type-checking so hooks stay instant.
+- **Rails in the repo, not in a vendor:** Guardrails live in plain, version-controlled `curb.yaml` so teams and solo builders can ship deployable production apps on standard, portable stacks (Go today, expanding to TypeScript, Python, Postgres, and your own infra) without vendor lock-in to closed platforms.
+- **Safe autonomy on large, critical codebases:** Gives maintainers deterministic boundaries—expanding toward blast-radius protection, incremental ratcheting, and auditable exceptions—so both humans and long-horizon agents can work safely at scale.
 
 ## Installation
 
