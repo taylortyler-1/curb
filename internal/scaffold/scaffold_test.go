@@ -107,16 +107,19 @@ func TestWriteHookScript(t *testing.T) {
 		for _, want := range []string{
 			"#!/usr/bin/env bash",
 			"stop_hook_active",
+			"printf '{}\\n'",
 			"command -v curb >/dev/null 2>&1",
-			"curb check --changed --config curb.yaml --exit-code 2",
-			"go tool curb check --changed --config curb.yaml --exit-code 2",
+			"curb check --changed --config curb.yaml --format claude-stop",
+			"go tool curb check --changed --config curb.yaml --format claude-stop",
 		} {
 			if !strings.Contains(content, want) {
 				t.Errorf("hook script missing %q:\n%s", want, content)
 			}
 		}
-		if strings.Contains(content, "git diff --name-only HEAD") {
-			t.Errorf("hook script should delegate change detection to curb --changed instead of git diff:\n%s", content)
+		for _, forbidden := range []string{"git diff --name-only HEAD", "jq", "python3"} {
+			if strings.Contains(content, forbidden) {
+				t.Errorf("hook script should not contain %q:\n%s", forbidden, content)
+			}
 		}
 	})
 
@@ -162,8 +165,8 @@ func TestWriteHookScript(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Stat: %v", err)
 		}
-		if string(mustReadFile(t, path)) != stopHookScriptTemplate {
-			t.Fatal("expected script contents to match stopHookScriptTemplate")
+		if string(mustReadFile(t, path)) != claudeStopHookScript {
+			t.Fatal("expected script contents to match claudeStopHookScript")
 		}
 		if info.Mode().Perm()&0100 == 0 {
 			t.Fatalf("expected overwritten script to remain executable, got %v", info.Mode().Perm())
@@ -235,7 +238,7 @@ func TestPlatformScriptsAndSnippets(t *testing.T) {
 	}{
 		{
 			platform:    "claude-code",
-			wantScript:  "stop_hook_active",
+			wantScript:  "--format claude-stop",
 			wantDefault: "scripts/curb-stop-hook.sh",
 			wantSnippet: ".claude/settings.json",
 		},
@@ -296,6 +299,11 @@ func TestPlatformScriptsAndSnippets(t *testing.T) {
 				}
 				if tc.wantNotScript != "" && strings.Contains(script, tc.wantNotScript) {
 					t.Errorf("script should not contain %q:\n%s", tc.wantNotScript, script)
+				}
+				for _, dep := range []string{"jq", "python3"} {
+					if strings.Contains(script, dep) {
+						t.Errorf("script should not depend on %q:\n%s", dep, script)
+					}
 				}
 			}
 

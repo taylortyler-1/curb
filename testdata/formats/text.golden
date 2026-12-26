@@ -1,0 +1,6 @@
+internal/domain/user.go:5:2: [domain] forbidden import "database/sql"
+  Fix: Move DB code out of "domain" (use store\repo) — never pass <raw> & "untrusted"
+lines	→ see docs.
+internal/domain/user.go:6:2: [domain] import "github.com/example/app/internal/store" is not in allow_imports
+internal/features/billing: [features] missing required file "*_test.go"
+  Fix: Add unit tests for every package.

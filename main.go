@@ -28,7 +28,7 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		return runCheck(nil, stderr)
+		return runCheck(nil, stdout, stderr)
 	}
 
 	switch args[0] {
@@ -36,7 +36,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if args[0] == "help" && len(args) > 1 {
 			switch args[1] {
 			case "check":
-				return runCheck([]string{"--help"}, stderr)
+				return runCheck([]string{"--help"}, stdout, stderr)
 			case "init":
 				return runInit([]string{"--help"}, stdout, stderr)
 			case "validate":
@@ -56,7 +56,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "validate":
 		return runValidate(args[1:], stdout, stderr)
 	case "check":
-		return runCheck(args[1:], stderr)
+		return runCheck(args[1:], stdout, stderr)
 	case "version", "--version", "-version":
 		if len(args) > 1 {
 			fmt.Fprintf(stderr, "curb version: unexpected arguments: %s\n", strings.Join(args[1:], " "))
@@ -65,7 +65,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runVersion(stdout)
 	default:
 		if strings.HasPrefix(args[0], "-") {
-			return runCheck(args, stderr)
+			return runCheck(args, stdout, stderr)
 		}
 		fmt.Fprintf(stderr, "curb: unknown command %q\nRun 'curb --help' for usage.\n", args[0])
 		return 2
@@ -163,11 +163,13 @@ func runValidate(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func runCheck(args []string, stderr io.Writer) int {
+func runCheck(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	validFormats := strings.Join(supportedFormats, ", ")
 	configPath := fs.String("config", "curb.yaml", "path to curb configuration file")
-	exitCode := fs.Int("exit-code", 1, "exit code when violations are found (use 2 for Claude Code hooks)")
+	formatFlag := fs.String("format", formatText, fmt.Sprintf("output format (%s)", validFormats))
+	exitCode := fs.Int("exit-code", 1, "exit code when violations are found (defaults to 0 for hook JSON formats; use 2 for exit-code-based hooks)")
 	filesFlag := fs.String("files", "", "comma-separated list of file paths to check instead of walking the repo")
 	staged := fs.Bool("staged", false, "check only staged files (git diff --cached)")
 	changed := fs.Bool("changed", false, "check changed files (staged, unstaged vs HEAD, and untracked)")
@@ -182,10 +184,19 @@ func runCheck(args []string, stderr io.Writer) int {
 		return 2
 	}
 
-	hasFilesFlag := false
+	format, err := parseOutputFormat(*formatFlag)
+	if err != nil {
+		fmt.Fprintf(stderr, "curb check: %v\n", err)
+		return 2
+	}
+
+	var hasFilesFlag, hasExitCodeFlag bool
 	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "files" {
+		switch f.Name {
+		case "files":
 			hasFilesFlag = true
+		case "exit-code":
+			hasExitCodeFlag = true
 		}
 	})
 
@@ -194,6 +205,8 @@ func runCheck(args []string, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "curb: failed to load config: %v\n", err)
 		return 1
 	}
+
+	toolVer := resolveToolVersion(version, debug.ReadBuildInfo)
 
 	filterActive := hasFilesFlag || *staged || *changed
 	var targetFiles []string
@@ -218,6 +231,10 @@ func runCheck(args []string, stderr io.Writer) int {
 			targetFiles = append(targetFiles, changedFiles...)
 		}
 		if len(targetFiles) == 0 {
+			if err := writeFormattedViolations(format, toolVer, nil, stdout, stderr); err != nil {
+				fmt.Fprintf(stderr, "curb: failed to write output: %v\n", err)
+				return 1
+			}
 			return 0
 		}
 	}
@@ -261,25 +278,30 @@ func runCheck(args []string, stderr io.Writer) int {
 	violations = append(violations, forbidViolations...)
 	violations = append(violations, allowViolations...)
 	violations = append(violations, fileViolations...)
+
+	if err := writeFormattedViolations(format, toolVer, violations, stdout, stderr); err != nil {
+		fmt.Fprintf(stderr, "curb: failed to write output: %v\n", err)
+		return 1
+	}
 	if len(violations) == 0 {
 		return 0
 	}
+	if !hasExitCodeFlag && isHookJSONFormat(format) {
+		return 0
+	}
+	return *exitCode
+}
 
-	for _, v := range violations {
-		switch v.Rule {
-		case "require_files":
-			fmt.Fprintf(stderr, "%s: [%s] missing required file %q\n", v.File, v.Layer, v.MissingFile)
-		case "allow_imports":
-			fmt.Fprintf(stderr, "%s:%d:%d: [%s] import %q is not in allow_imports\n", v.File, v.Line, v.Col, v.Layer, v.Import)
-		default:
-			fmt.Fprintf(stderr, "%s:%d:%d: [%s] forbidden import %q\n", v.File, v.Line, v.Col, v.Layer, v.Import)
-		}
-		if v.FixHint != "" {
-			fmt.Fprintf(stderr, "  Fix: %s\n", v.FixHint)
+func resolveToolVersion(ver string, readBuildInfo func() (*debug.BuildInfo, bool)) string {
+	if ver != "" {
+		return ver
+	}
+	if readBuildInfo != nil {
+		if info, ok := readBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+			return info.Main.Version
 		}
 	}
-
-	return *exitCode
+	return "dev"
 }
 
 func splitFilesFlag(raw string) []string {
