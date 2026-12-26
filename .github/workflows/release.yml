@@ -25,6 +25,7 @@ jobs:
 
       - name: Run tests and curb checks
         run: |
+          go vet ./...
           go test -race ./...
           go run . validate
           go run . check

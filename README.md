@@ -270,3 +270,21 @@ layers:
       - "*_test.go"
     fix_hint: "Add doc.go and unit tests to every package under internal/features."
 ```
+
+## Development & Roadmap
+
+- **Architecture & Package Boundaries:** See [ARCHITECTURE.md](ARCHITECTURE.md) and [`curb.yaml`](curb.yaml).
+- **Contributor & Agent Workflow:** See [AGENTS.md](AGENTS.md).
+- **Roadmap & Issue Tracking:** Planned work is tracked in [GitHub Milestones](https://github.com/taylortyler-1/curb/milestones), [GitHub Issues](https://github.com/taylortyler-1/curb/issues), and the [Curb Roadmap](https://github.com/users/taylortyler-1/projects/2) project board.
+
+### Local Verification
+
+Run the standardized `Makefile` targets (`make help` lists all targets):
+
+```sh
+# Fast local loop (curb self-check, go vet, golangci-lint, go test -race)
+make check-fast
+
+# Full CI-equivalent suite (adds govulncheck)
+make check
+```
