@@ -12,7 +12,7 @@ At runtime, `curb check` follows a linear, stateless pipeline:
 4. **Rule evaluation (`internal/rules`)**: Evaluates `forbid_imports` and `allow_imports` via `go/parser` in `parser.ImportsOnly` mode (skipping `*_test.go`, `testdata`, `vendor`, `.*`, and `_*` directories) and `require_files` via plain directory listings (zero AST parsing).
 5. **Reporting & exit (`main.go`, `format.go`)**: Emits deterministic violations in the requested `--format` (`text` to `stderr`, or `json`, `sarif`, `antigravity-stop`, `claude-stop` to `stdout`) and exits with `0` (clean, or hook JSON formats by default), `--exit-code` (violations found), `1` (config/runtime error), or `2` (CLI usage error).
 
-Separately, `curb init` uses `internal/scaffold` to write a starter `curb.yaml`, generate a platform-specific hook script, and print the matching setup snippet to `stdout`.
+Separately, `curb init` uses `internal/scaffold` to write a starter `curb.yaml`, generate a platform-specific hook script (plus platform hook config files such as `.agents/hooks.json` for `antigravity`), and print the matching setup snippet to `stdout`.
 
 ## Package Layout & Boundaries
 
@@ -23,7 +23,7 @@ Separately, `curb init` uses `internal/scaffold` to write a starter `curb.yaml`,
 | `.` (`main`) | CLI parsing, subcommand orchestration, violation formatting, version metadata | `internal/config`, `internal/git`, `internal/rules`, `internal/scaffold` | — |
 | `internal/config` | `curb.yaml` schema types, custom YAML unmarshaling, validation | *(none — leaf)* | `internal/rules`, `internal/scaffold`, `os/exec` |
 | `internal/rules` | `forbid_imports`, `allow_imports`, `require_files`, file-filter scoping | `internal/config` | `internal/scaffold`, `os/exec` |
-| `internal/scaffold` | Starter `curb.yaml`, platform hook scripts, setup snippets for `curb init` | *(none — leaf)* | `internal/config`, `internal/rules`, `os/exec` |
+| `internal/scaffold` | Starter `curb.yaml`, platform hook scripts, hook config files, and setup snippets for `curb init` | *(none — leaf)* | `internal/config`, `internal/rules`, `os/exec` |
 | `internal/git` | `git` subprocess helpers for `--staged` and `--changed` file discovery | *(none — leaf)* | `internal/config`, `internal/rules`, `internal/scaffold` |
 
 Every package directory (including `.`) is required by `curb.yaml` to contain unit tests (`*_test.go`).
@@ -50,7 +50,7 @@ flowchart TD
 | Command | Description | Flags (defaults) |
 | --- | --- | --- |
 | `curb check` *(default)* | Run all configured rules in `curb.yaml` | `--config` (`curb.yaml`), `--format` (`text`; valid: `text`, `json`, `sarif`, `antigravity-stop`, `claude-stop`), `--exit-code` (`1`; defaults to `0` for hook JSON formats), `--files` (`""`), `--staged` (`false`), `--changed` (`false`) |
-| `curb init` | Scaffold `curb.yaml`, platform hook script, and setup snippet | `--config` (`curb.yaml`), `--platform` / `--agent` (`claude-code`; valid: `claude-code`, `cursor`, `gemini`, `codex`, `pre-commit`, `ci`), `--script` (platform default), `--force` (`false`) |
+| `curb init` | Scaffold `curb.yaml`, platform hook script/config, and setup snippet | `--config` (`curb.yaml`), `--platform` / `--agent` (`claude-code`; valid: `claude-code`, `antigravity`, `cursor`, `gemini`, `codex`, `pre-commit`, `ci`), `--script` (platform default), `--force` (`false`) |
 | `curb validate` | Parse and validate `curb.yaml` without running repo checks | `--config` (`curb.yaml`) |
 | `curb version` | Print version, commit, and build timestamp (`--version`, `-version`) | *(none)* |
 | `curb help [command]` | Print top-level or command-specific usage (`-h`, `--help`) | *(none)* |
