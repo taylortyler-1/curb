@@ -383,3 +383,128 @@ layers:
 		}
 	})
 }
+
+func TestExtensibleSchemaGuardsAndMetadata(t *testing.T) {
+	t.Run("parses guards and optional metadata on layers and rules", func(t *testing.T) {
+		cfg, err := loadFromString(t, `version: 1
+layers:
+  - name: domain
+    path: internal/domain
+    fix_hint: "Keep domain pure."
+    example: internal/domain/example.go
+    severity: error
+    stage: edit
+    waiver: forbidden
+    forbid_imports:
+      imports:
+        - database/sql
+      fix_hint: "No SQL."
+      example: internal/store/repo.go
+      severity: warn
+      stage: stop
+      waiver: require_reason
+    allow_imports:
+      imports:
+        - context
+      severity: audit
+      stage: ci
+      waiver: audit
+    require_files:
+      files:
+        - doc.go
+      example: internal/domain/doc.go
+      severity: warn
+      stage: deploy
+      waiver: require_reason
+guards:
+  - name: protect-migrations
+    fix_hint: "Do not edit existing migrations."
+    example: migrations/0001_init.sql
+    severity: error
+    stage: ci
+    waiver: forbidden
+`)
+		if err != nil {
+			t.Fatalf("Load returned error: %v", err)
+		}
+
+		layer := cfg.Layers[0]
+		if got := layer.Meta(); got != (RuleMeta{
+			FixHint:  "Keep domain pure.",
+			Example:  "internal/domain/example.go",
+			Severity: SeverityError,
+			Stage:    StageEdit,
+			Waiver:   WaiverForbidden,
+		}) {
+			t.Fatalf("unexpected layer meta: %+v", got)
+		}
+
+		resolved := layer.AllowImports.Meta().WithDefaults(layer.Meta())
+		if resolved != (RuleMeta{
+			FixHint:  "Keep domain pure.",
+			Example:  "internal/domain/example.go",
+			Severity: SeverityAudit,
+			Stage:    StageCI,
+			Waiver:   WaiverAudit,
+		}) {
+			t.Fatalf("unexpected resolved allow_imports meta: %+v", resolved)
+		}
+
+		if len(cfg.Guards) != 1 || cfg.Guards[0].Name != "protect-migrations" {
+			t.Fatalf("unexpected guards: %+v", cfg.Guards)
+		}
+		if cfg.Guards[0].Meta().Severity != SeverityError || cfg.Guards[0].Meta().Stage != StageCI {
+			t.Fatalf("unexpected guard meta: %+v", cfg.Guards[0].Meta())
+		}
+	})
+
+	t.Run("accepts guards-only config", func(t *testing.T) {
+		cfg, err := loadFromString(t, `version: 1
+guards:
+  - name: protect-ci
+    severity: error
+`)
+		if err != nil {
+			t.Fatalf("Load returned error: %v", err)
+		}
+		if len(cfg.Guards) != 1 {
+			t.Fatalf("expected 1 guard, got %d", len(cfg.Guards))
+		}
+	})
+
+	t.Run("rejects invalid metadata enums and invalid guards", func(t *testing.T) {
+		_, err := loadFromString(t, `version: 1
+layers:
+  - name: domain
+    path: internal/domain
+    severity: blocker
+    stage: nightly
+    waiver: always
+    forbid_imports:
+      imports:
+        - database/sql
+      severity: critical
+guards:
+  - name: ""
+  - name: dup
+  - name: dup
+    stage: invalid
+`)
+		if err == nil {
+			t.Fatal("expected validation error, got nil")
+		}
+		for _, want := range []string{
+			`invalid severity "blocker"`,
+			`invalid stage "nightly"`,
+			`invalid waiver "always"`,
+			`forbid_imports: invalid severity "critical"`,
+			`guards[0]: name is required`,
+			`duplicate guard name "dup"`,
+			`invalid stage "invalid"`,
+		} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error %q missing substring %q", err.Error(), want)
+			}
+		}
+	})
+}

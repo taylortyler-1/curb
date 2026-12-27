@@ -15,29 +15,32 @@ import (
 func goldenViolations() []rules.Violation {
 	return []rules.Violation{
 		{
+			Scope:   "domain",
+			Rule:    rules.RuleForbidImports,
+			Subject: "database/sql",
+			Message: `[domain] forbidden import "database/sql"`,
 			File:    "internal/domain/user.go",
 			Line:    5,
 			Col:     2,
-			Layer:   "domain",
-			Rule:    "forbid_imports",
-			Import:  "database/sql",
 			FixHint: "Move DB code out of \"domain\" (use store\\repo) — never pass <raw> & \"untrusted\"\nlines\t→ see docs.",
 		},
 		{
+			Scope:   "domain",
+			Rule:    rules.RuleAllowImports,
+			Subject: "github.com/example/app/internal/store",
+			Message: `[domain] import "github.com/example/app/internal/store" is not in allow_imports`,
 			File:    "internal/domain/user.go",
 			Line:    6,
 			Col:     2,
-			Layer:   "domain",
-			Rule:    "allow_imports",
-			Import:  "github.com/example/app/internal/store",
 			FixHint: "",
 		},
 		{
-			File:        "internal/features/billing",
-			Layer:       "features",
-			Rule:        "require_files",
-			MissingFile: "*_test.go",
-			FixHint:     "Add unit tests for every package.",
+			Scope:   "features",
+			Rule:    rules.RuleRequireFiles,
+			Subject: "*_test.go",
+			Message: `[features] missing required file "*_test.go"`,
+			File:    "internal/features/billing",
+			FixHint: "Add unit tests for every package.",
 		},
 	}
 }

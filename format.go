@@ -67,27 +67,16 @@ func writeFormattedViolations(format, toolVersion string, violations []rules.Vio
 }
 
 func violationLocation(v rules.Violation) string {
-	if v.Rule == "require_files" || v.Line <= 0 {
+	if v.Rule == rules.RuleRequireFiles || v.Line <= 0 {
 		return v.File
 	}
 	return fmt.Sprintf("%s:%d:%d", v.File, v.Line, v.Col)
 }
 
-func violationMessage(v rules.Violation) string {
-	switch v.Rule {
-	case "require_files":
-		return fmt.Sprintf("[%s] missing required file %q", v.Layer, v.MissingFile)
-	case "allow_imports":
-		return fmt.Sprintf("[%s] import %q is not in allow_imports", v.Layer, v.Import)
-	default:
-		return fmt.Sprintf("[%s] forbidden import %q", v.Layer, v.Import)
-	}
-}
-
 func formatTextViolations(violations []rules.Violation) string {
 	var b strings.Builder
 	for _, v := range violations {
-		fmt.Fprintf(&b, "%s: %s\n", violationLocation(v), violationMessage(v))
+		fmt.Fprintf(&b, "%s: %s\n", violationLocation(v), v.Message)
 		if v.FixHint != "" {
 			fmt.Fprintf(&b, "  Fix: %s\n", v.FixHint)
 		}
@@ -115,15 +104,22 @@ type jsonViolation struct {
 func writeJSONViolations(w io.Writer, violations []rules.Violation) error {
 	items := make([]jsonViolation, 0, len(violations))
 	for _, v := range violations {
+		var imp, missingFile string
+		switch v.Rule {
+		case rules.RuleForbidImports, rules.RuleAllowImports:
+			imp = v.Subject
+		case rules.RuleRequireFiles:
+			missingFile = v.Subject
+		}
 		items = append(items, jsonViolation{
 			File:        v.File,
 			Line:        v.Line,
 			Col:         v.Col,
-			Layer:       v.Layer,
+			Layer:       v.Scope,
 			Rule:        v.Rule,
-			Import:      v.Import,
-			MissingFile: v.MissingFile,
-			Message:     violationMessage(v),
+			Import:      imp,
+			MissingFile: missingFile,
+			Message:     v.Message,
 			FixHint:     v.FixHint,
 		})
 	}
@@ -235,7 +231,7 @@ func writeSARIFViolations(w io.Writer, toolVersion string, violations []rules.Vi
 			ruleIDs = append(ruleIDs, v.Rule)
 		}
 
-		msg := violationMessage(v)
+		msg := v.Message
 		if v.FixHint != "" {
 			msg += "\nFix: " + v.FixHint
 		}

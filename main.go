@@ -209,75 +209,35 @@ func runCheck(args []string, stdout, stderr io.Writer) int {
 	toolVer := resolveToolVersion(version, debug.ReadBuildInfo)
 
 	filterActive := hasFilesFlag || *staged || *changed
-	var targetFiles []string
+	var opts rules.Options
 	if filterActive {
+		opts.FilterFiles = true
 		if hasFilesFlag {
-			targetFiles = append(targetFiles, splitFilesFlag(*filesFlag)...)
+			opts.Files = append(opts.Files, splitFilesFlag(*filesFlag)...)
 		}
 		if *staged {
-			stagedFiles, err := git.StagedFiles()
+			changes, err := git.StagedChanges()
 			if err != nil {
 				fmt.Fprintf(stderr, "curb: failed to list staged files: %v\n", err)
 				return 1
 			}
-			targetFiles = append(targetFiles, stagedFiles...)
+			opts.Changes = append(opts.Changes, toRuleChanges(changes)...)
 		}
 		if *changed {
-			changedFiles, err := git.ChangedFiles()
+			changes, err := git.ChangedChanges()
 			if err != nil {
 				fmt.Fprintf(stderr, "curb: failed to list changed files: %v\n", err)
 				return 1
 			}
-			targetFiles = append(targetFiles, changedFiles...)
-		}
-		if len(targetFiles) == 0 {
-			if err := writeFormattedViolations(format, toolVer, nil, stdout, stderr); err != nil {
-				fmt.Fprintf(stderr, "curb: failed to write output: %v\n", err)
-				return 1
-			}
-			return 0
+			opts.Changes = append(opts.Changes, toRuleChanges(changes)...)
 		}
 	}
 
-	var (
-		forbidViolations []rules.Violation
-		allowViolations  []rules.Violation
-		fileViolations   []rules.Violation
-	)
-	if filterActive {
-		forbidViolations, err = rules.CheckForbidImportsForFiles(cfg, targetFiles)
-	} else {
-		forbidViolations, err = rules.CheckForbidImports(cfg)
-	}
+	violations, err := rules.Run(cfg, opts)
 	if err != nil {
-		fmt.Fprintf(stderr, "curb: error checking forbidden imports: %v\n", err)
+		fmt.Fprintf(stderr, "curb: %v\n", err)
 		return 1
 	}
-
-	if filterActive {
-		allowViolations, err = rules.CheckAllowImportsForFiles(cfg, targetFiles)
-	} else {
-		allowViolations, err = rules.CheckAllowImports(cfg)
-	}
-	if err != nil {
-		fmt.Fprintf(stderr, "curb: error checking allowed imports: %v\n", err)
-		return 1
-	}
-
-	if filterActive {
-		fileViolations, err = rules.CheckRequireFilesForFiles(cfg, targetFiles)
-	} else {
-		fileViolations, err = rules.CheckRequireFiles(cfg)
-	}
-	if err != nil {
-		fmt.Fprintf(stderr, "curb: error checking required files: %v\n", err)
-		return 1
-	}
-
-	violations := make([]rules.Violation, 0, len(forbidViolations)+len(allowViolations)+len(fileViolations))
-	violations = append(violations, forbidViolations...)
-	violations = append(violations, allowViolations...)
-	violations = append(violations, fileViolations...)
 
 	if err := writeFormattedViolations(format, toolVer, violations, stdout, stderr); err != nil {
 		fmt.Fprintf(stderr, "curb: failed to write output: %v\n", err)
@@ -312,6 +272,29 @@ func splitFilesFlag(raw string) []string {
 		}
 	}
 	return files
+}
+
+func toRuleChanges(changes []git.Change) []rules.FileChange {
+	out := make([]rules.FileChange, 0, len(changes))
+	for _, c := range changes {
+		var status rules.ChangeStatus
+		switch c.Status {
+		case git.StatusAdded:
+			status = rules.ChangeAdded
+		case git.StatusDeleted:
+			status = rules.ChangeDeleted
+		case git.StatusRenamed:
+			status = rules.ChangeRenamed
+		default:
+			status = rules.ChangeModified
+		}
+		out = append(out, rules.FileChange{
+			Path:    c.Path,
+			OldPath: c.OldPath,
+			Status:  status,
+		})
+	}
+	return out
 }
 
 func runInit(args []string, stdout, stderr io.Writer) int {
