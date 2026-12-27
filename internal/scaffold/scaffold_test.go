@@ -1,6 +1,7 @@
 package scaffold
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -243,6 +244,13 @@ func TestPlatformScriptsAndSnippets(t *testing.T) {
 			wantSnippet: ".claude/settings.json",
 		},
 		{
+			platform:      "antigravity",
+			wantScript:    "--format antigravity-stop",
+			wantNotScript: "stop_hook_active",
+			wantDefault:   "scripts/curb-stop-hook.sh",
+			wantSnippet:   ".agents/hooks.json",
+		},
+		{
 			platform:      "cursor",
 			wantScript:    "(aborted|error)",
 			wantNotScript: "stop_hook_active",
@@ -316,4 +324,246 @@ func TestPlatformScriptsAndSnippets(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAntigravityHookScript(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "scripts", "curb-stop-hook.sh")
+
+	created, err := WriteHookScriptForPlatform(path, "antigravity", false)
+	if err != nil {
+		t.Fatalf("WriteHookScriptForPlatform returned error: %v", err)
+	}
+	if !created {
+		t.Fatal("expected created=true for new antigravity script")
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("Stat: %v", err)
+	}
+	if info.Mode().Perm()&0100 == 0 {
+		t.Fatalf("expected script to be executable, got mode %v", info.Mode().Perm())
+	}
+
+	content := string(mustReadFile(t, path))
+	for _, want := range []string{
+		"#!/usr/bin/env bash",
+		"continuationActive",
+		"terminationReason",
+		"NO_TOOL_CALL",
+		"BASH_SOURCE",
+		"rev-parse --show-toplevel",
+		"printf '{}\\n'",
+		"command -v curb >/dev/null 2>&1",
+		"curb check --changed --config curb.yaml --format antigravity-stop",
+		"go tool curb check --changed --config curb.yaml --format antigravity-stop",
+	} {
+		if !strings.Contains(content, want) {
+			t.Errorf("antigravity hook script missing %q:\n%s", want, content)
+		}
+	}
+	for _, forbidden := range []string{"jq", "python3", "stop_hook_active"} {
+		if strings.Contains(content, forbidden) {
+			t.Errorf("antigravity hook script should not contain %q:\n%s", forbidden, content)
+		}
+	}
+}
+
+func TestDefaultHookConfigPathAndHookConfig(t *testing.T) {
+	t.Run("antigravity returns .agents/hooks.json and valid Stop hook JSON", func(t *testing.T) {
+		gotPath, err := DefaultHookConfigPath("antigravity")
+		if err != nil {
+			t.Fatalf("DefaultHookConfigPath: %v", err)
+		}
+		if gotPath != ".agents/hooks.json" {
+			t.Fatalf("DefaultHookConfigPath = %q, want .agents/hooks.json", gotPath)
+		}
+
+		cfg, err := HookConfig("antigravity", "scripts/curb-stop-hook.sh")
+		if err != nil {
+			t.Fatalf("HookConfig: %v", err)
+		}
+
+		var parsed map[string]struct {
+			Stop []struct {
+				Type    string `json:"type"`
+				Command string `json:"command"`
+				Timeout int    `json:"timeout"`
+			} `json:"Stop"`
+		}
+		if err := json.Unmarshal([]byte(cfg), &parsed); err != nil {
+			t.Fatalf("HookConfig produced invalid JSON: %v\n%s", err, cfg)
+		}
+		hook, ok := parsed["curb"]
+		if !ok {
+			t.Fatalf("expected top-level %q hook entry:\n%s", "curb", cfg)
+		}
+		if len(hook.Stop) != 1 {
+			t.Fatalf("expected 1 Stop handler, got %d:\n%s", len(hook.Stop), cfg)
+		}
+		if hook.Stop[0].Type != "command" {
+			t.Errorf("Stop[0].Type = %q, want command", hook.Stop[0].Type)
+		}
+		if hook.Stop[0].Command != "../scripts/curb-stop-hook.sh" {
+			t.Errorf("Stop[0].Command = %q, want ../scripts/curb-stop-hook.sh", hook.Stop[0].Command)
+		}
+		if hook.Stop[0].Timeout != 30 {
+			t.Errorf("Stop[0].Timeout = %d, want 30", hook.Stop[0].Timeout)
+		}
+	})
+
+	t.Run("other platforms do not scaffold hook config files", func(t *testing.T) {
+		for _, platform := range []string{"claude-code", "cursor", "gemini", "codex", "pre-commit", "ci"} {
+			gotPath, err := DefaultHookConfigPath(platform)
+			if err != nil {
+				t.Fatalf("DefaultHookConfigPath(%q): %v", platform, err)
+			}
+			if gotPath != "" {
+				t.Errorf("DefaultHookConfigPath(%q) = %q, want empty", platform, gotPath)
+			}
+
+			cfg, err := HookConfig(platform, "scripts/curb-stop-hook.sh")
+			if err != nil {
+				t.Fatalf("HookConfig(%q): %v", platform, err)
+			}
+			if cfg != "" {
+				t.Errorf("HookConfig(%q) = %q, want empty", platform, cfg)
+			}
+		}
+	})
+
+	t.Run("rejects unknown platform", func(t *testing.T) {
+		if _, err := DefaultHookConfigPath("unknown"); err == nil {
+			t.Fatal("expected error from DefaultHookConfigPath for unknown platform")
+		}
+		if _, err := HookConfig("unknown", "scripts/curb-stop-hook.sh"); err == nil {
+			t.Fatal("expected error from HookConfig for unknown platform")
+		}
+	})
+}
+
+func TestWriteHookConfigForPlatform(t *testing.T) {
+	t.Run("creates .agents/hooks.json with relative command and parent directory", func(t *testing.T) {
+		dir := t.TempDir()
+		cfgPath := filepath.Join(dir, ".agents", "hooks.json")
+
+		created, err := WriteHookConfigForPlatform(cfgPath, "antigravity", "scripts/curb-stop-hook.sh", false)
+		if err != nil {
+			t.Fatalf("WriteHookConfigForPlatform: %v", err)
+		}
+		if !created {
+			t.Fatal("expected created=true for new hooks.json")
+		}
+
+		data := mustReadFile(t, cfgPath)
+		if !json.Valid(data) {
+			t.Fatalf("generated hooks.json is not valid JSON:\n%s", string(data))
+		}
+		if !strings.Contains(string(data), `"command": "../scripts/curb-stop-hook.sh"`) {
+			t.Fatalf("unexpected command in hooks.json:\n%s", string(data))
+		}
+	})
+
+	t.Run("resolves custom script paths relative to .agents", func(t *testing.T) {
+		cases := []struct {
+			name       string
+			scriptPath string
+			wantCmd    string
+		}{
+			{
+				name:       "inside .agents",
+				scriptPath: ".agents/hooks/curb-stop-hook.sh",
+				wantCmd:    "./hooks/curb-stop-hook.sh",
+			},
+			{
+				name:       "custom repo subdirectory",
+				scriptPath: "tools/curb-stop.sh",
+				wantCmd:    "../tools/curb-stop.sh",
+			},
+			{
+				name:       "absolute script path",
+				scriptPath: "/usr/local/bin/curb-stop-hook.sh",
+				wantCmd:    "/usr/local/bin/curb-stop-hook.sh",
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				cfgPath := filepath.Join(t.TempDir(), ".agents", "hooks.json")
+				created, err := WriteHookConfigForPlatform(cfgPath, "antigravity", tc.scriptPath, false)
+				if err != nil {
+					t.Fatalf("WriteHookConfigForPlatform: %v", err)
+				}
+				if !created {
+					t.Fatal("expected created=true")
+				}
+				data := string(mustReadFile(t, cfgPath))
+				want := `"command": "` + tc.wantCmd + `"`
+				if !strings.Contains(data, want) {
+					t.Fatalf("hooks.json missing %s:\n%s", want, data)
+				}
+			})
+		}
+	})
+
+	t.Run("is idempotent when force is false and overwrites when force is true", func(t *testing.T) {
+		cfgPath := filepath.Join(t.TempDir(), ".agents", "hooks.json")
+		existing := "{\"custom\":{}}\n"
+		if err := os.MkdirAll(filepath.Dir(cfgPath), 0755); err != nil {
+			t.Fatalf("MkdirAll: %v", err)
+		}
+		if err := os.WriteFile(cfgPath, []byte(existing), 0644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+
+		created, err := WriteHookConfigForPlatform(cfgPath, "antigravity", "scripts/curb-stop-hook.sh", false)
+		if err != nil {
+			t.Fatalf("WriteHookConfigForPlatform(force=false): %v", err)
+		}
+		if created {
+			t.Fatal("expected created=false when hooks.json exists and force=false")
+		}
+		if got := string(mustReadFile(t, cfgPath)); got != existing {
+			t.Fatalf("existing hooks.json was modified: got %q, want %q", got, existing)
+		}
+
+		created, err = WriteHookConfigForPlatform(cfgPath, "antigravity", "scripts/curb-stop-hook.sh", true)
+		if err != nil {
+			t.Fatalf("WriteHookConfigForPlatform(force=true): %v", err)
+		}
+		if !created {
+			t.Fatal("expected created=true when force=true")
+		}
+		if got := string(mustReadFile(t, cfgPath)); !strings.Contains(got, `"curb"`) {
+			t.Fatalf("expected overwritten hooks.json to contain curb hook, got:\n%s", got)
+		}
+	})
+
+	t.Run("skips platforms without a hook config file", func(t *testing.T) {
+		cfgPath := filepath.Join(t.TempDir(), ".agents", "hooks.json")
+		created, err := WriteHookConfigForPlatform(cfgPath, "claude-code", "scripts/curb-stop-hook.sh", false)
+		if err != nil {
+			t.Fatalf("WriteHookConfigForPlatform: %v", err)
+		}
+		if created {
+			t.Fatal("expected created=false for claude-code")
+		}
+		if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
+			t.Fatalf("expected no file written for claude-code, got err=%v", err)
+		}
+	})
+
+	t.Run("returns error for invalid platform or blocked parent directory", func(t *testing.T) {
+		if _, err := WriteHookConfigForPlatform(filepath.Join(t.TempDir(), "hooks.json"), "invalid", "scripts/curb-stop-hook.sh", false); err == nil {
+			t.Fatal("expected error for invalid platform")
+		}
+
+		blocker := filepath.Join(t.TempDir(), ".agents")
+		if err := os.WriteFile(blocker, []byte("x"), 0644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		if _, err := WriteHookConfigForPlatform(filepath.Join(blocker, "hooks.json"), "antigravity", "scripts/curb-stop-hook.sh", false); err == nil {
+			t.Fatal("expected error when parent path is a file")
+		}
+	})
 }

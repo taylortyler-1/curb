@@ -385,6 +385,24 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
+	hookConfigPath, err := scaffold.DefaultHookConfigPath(platform)
+	if err != nil {
+		fmt.Fprintf(stderr, "curb init: %v\n", err)
+		return 2
+	}
+	if hookConfigPath != "" {
+		created, err = scaffold.WriteHookConfigForPlatform(hookConfigPath, platform, targetScript, *force)
+		if err != nil {
+			fmt.Fprintf(stderr, "curb init: %v\n", err)
+			return 1
+		}
+		if created {
+			fmt.Fprintf(stdout, "curb: created %s\n", hookConfigPath)
+		} else {
+			fmt.Fprintf(stdout, "curb: %s already exists, skipping\n", hookConfigPath)
+		}
+	}
+
 	snippet, err := scaffold.SetupSnippet(platform, targetScript)
 	if err != nil {
 		fmt.Fprintf(stderr, "curb init: %v\n", err)

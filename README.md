@@ -65,7 +65,7 @@ go tool curb --help
 
 ## Quick Start with Your Agent
 
-Paste this prompt into Claude Code, Cursor, or Codex to have it inspect your repo and set up an initial `curb.yaml`:
+Paste this prompt into Claude Code, Antigravity, Cursor, or Codex to have it inspect your repo and set up an initial `curb.yaml`:
 
 ```text
 Inspect this repository's Go package layout and existing boundaries (e.g. domain, handlers, store, services, features).
@@ -81,15 +81,16 @@ Finish by running `curb validate` and `curb check` and showing me any violations
 Sets up curb in a repository in one step:
 
 - Creates a starter `curb.yaml` if one does not already exist.
-- Creates an executable Stop hook script at `scripts/curb-stop-hook.sh` (preferring `curb` on `PATH` and falling back to `go tool curb`, with no `jq` or `python3` dependency) if one does not already exist. For `claude-code`, the script invokes `curb check --changed --config curb.yaml --format claude-stop`.
-- Prints a copy-pasteable JSON snippet showing how to wire the hook into Claude Code (`.claude/settings.json`).
+- Creates an executable Stop hook script at `scripts/curb-stop-hook.sh` (preferring `curb` on `PATH` and falling back to `go tool curb`, with no `jq` or `python3` dependency) if one does not already exist. For `claude-code`, the script invokes `curb check --changed --config curb.yaml --format claude-stop`; for `antigravity`, it speaks Antigravity's camelCase protojson Stop contract and invokes `curb check --changed --config curb.yaml --format antigravity-stop`.
+- For `--platform antigravity`, also creates `.agents/hooks.json` wired to the generated Stop hook script if it does not already exist.
+- Prints a copy-pasteable configuration snippet for the selected platform (e.g., Claude Code's `.claude/settings.json` or Antigravity's `.agents/hooks.json`).
 
 Existing files are left alone unless you pass `--force`.
 
 Flags:
 
 - `--config` — Path for the starter config file (default: `curb.yaml`)
-- `--platform` / `--agent` — Target coding agent or platform (`claude-code`, `cursor`, `gemini`, `codex`, `pre-commit`, `ci`; default: `claude-code`). Tailors both the generated hook script (output format, exit code, and stdin payload handling) and the printed setup snippet.
+- `--platform` / `--agent` — Target coding agent or platform (`claude-code`, `antigravity`, `cursor`, `gemini`, `codex`, `pre-commit`, `ci`; default: `claude-code`). Tailors the generated hook script (output format, exit code, and stdin payload handling), scaffolds `.agents/hooks.json` for `antigravity`, and prints the setup snippet.
 - `--script` — Path for the hook script (default: `scripts/curb-stop-hook.sh`, `.git/hooks/pre-commit` for `pre-commit`, or none for `ci`)
 - `--force` — Overwrite existing files if they already exist (default: `false`)
 

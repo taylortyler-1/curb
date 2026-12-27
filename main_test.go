@@ -579,6 +579,127 @@ func TestRunInit(t *testing.T) {
 		}
 	})
 
+	t.Run("antigravity scaffolds curb.yaml, stop hook script, and .agents/hooks.json", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Chdir(dir)
+
+		var stdout, stderr bytes.Buffer
+		if code := runInit([]string{"--platform", "antigravity"}, &stdout, &stderr); code != 0 {
+			t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, stderr.String())
+		}
+		if stderr.Len() != 0 {
+			t.Fatalf("expected empty stderr, got %q", stderr.String())
+		}
+
+		out := stdout.String()
+		for _, want := range []string{
+			"curb: created curb.yaml",
+			"curb: created scripts/curb-stop-hook.sh",
+			"curb: created .agents/hooks.json",
+			".agents/hooks.json",
+			"--format antigravity-stop",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("stdout missing %q:\n%s", want, out)
+			}
+		}
+
+		scriptPath := filepath.Join(dir, "scripts", "curb-stop-hook.sh")
+		info, err := os.Stat(scriptPath)
+		if err != nil {
+			t.Fatalf("expected stop hook script to be created: %v", err)
+		}
+		if info.Mode().Perm()&0100 == 0 {
+			t.Fatalf("expected stop hook script to be executable, got mode %v", info.Mode().Perm())
+		}
+		scriptData, err := os.ReadFile(scriptPath)
+		if err != nil {
+			t.Fatalf("ReadFile script: %v", err)
+		}
+		if !strings.Contains(string(scriptData), "--format antigravity-stop") {
+			t.Fatalf("unexpected antigravity script:\n%s", string(scriptData))
+		}
+
+		hooksData, err := os.ReadFile(filepath.Join(dir, ".agents", "hooks.json"))
+		if err != nil {
+			t.Fatalf("ReadFile .agents/hooks.json: %v", err)
+		}
+		if !json.Valid(hooksData) {
+			t.Fatalf(".agents/hooks.json is not valid JSON:\n%s", string(hooksData))
+		}
+		if !strings.Contains(string(hooksData), `"command": "../scripts/curb-stop-hook.sh"`) {
+			t.Fatalf("unexpected .agents/hooks.json:\n%s", string(hooksData))
+		}
+	})
+
+	t.Run("antigravity init is idempotent and respects --force", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Chdir(dir)
+
+		var stdout, stderr bytes.Buffer
+		if code := runInit([]string{"--platform", "antigravity"}, &stdout, &stderr); code != 0 {
+			t.Fatalf("first init failed: code=%d stderr=%q", code, stderr.String())
+		}
+
+		customHooks := "{\"existing\":{}}\n"
+		if err := os.WriteFile(filepath.Join(dir, ".agents", "hooks.json"), []byte(customHooks), 0644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+
+		stdout.Reset()
+		stderr.Reset()
+		if code := runInit([]string{"--platform", "antigravity"}, &stdout, &stderr); code != 0 {
+			t.Fatalf("second init failed: code=%d stderr=%q", code, stderr.String())
+		}
+		out := stdout.String()
+		for _, want := range []string{
+			"curb: curb.yaml already exists, skipping",
+			"curb: scripts/curb-stop-hook.sh already exists, skipping",
+			"curb: .agents/hooks.json already exists, skipping",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("second init stdout missing %q:\n%s", want, out)
+			}
+		}
+		gotHooks, err := os.ReadFile(filepath.Join(dir, ".agents", "hooks.json"))
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		if string(gotHooks) != customHooks {
+			t.Fatalf(".agents/hooks.json was overwritten without --force: got %q, want %q", string(gotHooks), customHooks)
+		}
+
+		stdout.Reset()
+		stderr.Reset()
+		if code := runInit([]string{"--platform", "antigravity", "--force"}, &stdout, &stderr); code != 0 {
+			t.Fatalf("force init failed: code=%d stderr=%q", code, stderr.String())
+		}
+		gotHooks, err = os.ReadFile(filepath.Join(dir, ".agents", "hooks.json"))
+		if err != nil {
+			t.Fatalf("ReadFile after --force: %v", err)
+		}
+		if !strings.Contains(string(gotHooks), `"curb"`) {
+			t.Fatalf("expected --force to overwrite .agents/hooks.json, got:\n%s", string(gotHooks))
+		}
+	})
+
+	t.Run("antigravity respects custom --script path in .agents/hooks.json", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Chdir(dir)
+
+		var stdout, stderr bytes.Buffer
+		if code := runInit([]string{"--platform", "antigravity", "--script", ".agents/hooks/curb-stop-hook.sh"}, &stdout, &stderr); code != 0 {
+			t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, stderr.String())
+		}
+		hooksData, err := os.ReadFile(filepath.Join(dir, ".agents", "hooks.json"))
+		if err != nil {
+			t.Fatalf("ReadFile .agents/hooks.json: %v", err)
+		}
+		if !strings.Contains(string(hooksData), `"command": "./hooks/curb-stop-hook.sh"`) {
+			t.Fatalf("unexpected custom script command in .agents/hooks.json:\n%s", string(hooksData))
+		}
+	})
+
 	t.Run("rejects conflicting --platform and --agent", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		if code := runInit([]string{"--platform", "cursor", "--agent", "codex"}, &stdout, &stderr); code != 2 {
@@ -596,6 +717,124 @@ func TestRunInit(t *testing.T) {
 		}
 		if !strings.Contains(stderr.String(), "unsupported platform") {
 			t.Fatalf("unexpected stderr: %q", stderr.String())
+		}
+	})
+}
+
+func TestAntigravityStopHookEndToEnd(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash not available")
+	}
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+
+	binDir := t.TempDir()
+	binPath := filepath.Join(binDir, "curb")
+	buildCmd := exec.Command("go", "build", "-o", binPath, ".")
+	if out, err := buildCmd.CombinedOutput(); err != nil {
+		t.Fatalf("go build curb failed: %v\n%s", err, string(out))
+	}
+
+	repoDir := t.TempDir()
+	runGit(t, repoDir, "init")
+	t.Chdir(repoDir)
+
+	var stdout, stderr bytes.Buffer
+	if code := runInit([]string{"--platform", "antigravity"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("runInit failed: code=%d stderr=%q", code, stderr.String())
+	}
+
+	hooksBytes, err := os.ReadFile(filepath.Join(repoDir, ".agents", "hooks.json"))
+	if err != nil {
+		t.Fatalf("ReadFile .agents/hooks.json: %v", err)
+	}
+	var hooksCfg map[string]struct {
+		Stop []struct {
+			Command string `json:"command"`
+		} `json:"Stop"`
+	}
+	if err := json.Unmarshal(hooksBytes, &hooksCfg); err != nil {
+		t.Fatalf("Unmarshal .agents/hooks.json: %v", err)
+	}
+	hookCmd := hooksCfg["curb"].Stop[0].Command
+
+	writeFile(t, filepath.Join(repoDir, "internal", "domain", "user.go"), "package domain\n\ntype User struct{}\n")
+	runGit(t, repoDir, "add", "curb.yaml", "scripts/curb-stop-hook.sh", ".agents/hooks.json", "internal/domain/user.go")
+	runGit(t, repoDir, "commit", "-m", "initial")
+
+	runHook := func(t *testing.T, payload string) stopHookOutput {
+		t.Helper()
+		cmd := exec.Command("bash", "-c", hookCmd)
+		// Antigravity executes hook commands with cwd set to the directory containing hooks.json.
+		cmd.Dir = filepath.Join(repoDir, ".agents")
+		cmd.Env = append(os.Environ(), "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		cmd.Stdin = strings.NewReader(payload)
+
+		var outBuf, errBuf bytes.Buffer
+		cmd.Stdout = &outBuf
+		cmd.Stderr = &errBuf
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("hook exited non-zero: %v\nstdout: %s\nstderr: %s", err, outBuf.String(), errBuf.String())
+		}
+		if errBuf.Len() != 0 {
+			t.Fatalf("expected empty stderr from hook, got %q", errBuf.String())
+		}
+		var resp stopHookOutput
+		if err := json.Unmarshal(outBuf.Bytes(), &resp); err != nil {
+			t.Fatalf("hook emitted invalid JSON: %v\nstdout: %q", err, outBuf.String())
+		}
+		return resp
+	}
+
+	t.Run("clean working tree returns empty JSON", func(t *testing.T) {
+		resp := runHook(t, `{"terminationReason":"NO_TOOL_CALL","continuationActive":false}`)
+		if resp.Decision != "" || resp.Reason != "" {
+			t.Fatalf("expected empty decision, got %+v", resp)
+		}
+	})
+
+	// Introduce an architecture violation in a changed file.
+	writeFile(t, filepath.Join(repoDir, "internal", "domain", "user.go"), "package domain\n\nimport _ \"database/sql\"\n")
+
+	t.Run("normal completion with violation returns continue decision", func(t *testing.T) {
+		for _, payload := range []string{
+			`{"terminationReason":"NO_TOOL_CALL","continuationActive":false}`,
+			`{"terminationReason": "NO_TOOL_CALL"}`,
+		} {
+			resp := runHook(t, payload)
+			if resp.Decision != "continue" {
+				t.Fatalf("payload %s: decision = %q, want continue (reason: %q)", payload, resp.Decision, resp.Reason)
+			}
+			if !strings.Contains(resp.Reason, `forbidden import "database/sql"`) || !strings.Contains(resp.Reason, "Fix:") {
+				t.Fatalf("payload %s: unexpected reason:\n%s", payload, resp.Reason)
+			}
+		}
+	})
+
+	t.Run("continuationActive true skips re-checking to prevent loops", func(t *testing.T) {
+		resp := runHook(t, `{"terminationReason":"NO_TOOL_CALL","continuationActive":true}`)
+		if resp.Decision != "" || resp.Reason != "" {
+			t.Fatalf("expected empty decision on continuation retry, got %+v", resp)
+		}
+	})
+
+	t.Run("non-NO_TOOL_CALL termination reasons skip checking", func(t *testing.T) {
+		for _, reason := range []string{"USER_CANCELED", "ERROR", "MAX_INVOCATIONS"} {
+			resp := runHook(t, `{"terminationReason":"`+reason+`","continuationActive":false}`)
+			if resp.Decision != "" || resp.Reason != "" {
+				t.Fatalf("terminationReason %s: expected empty decision, got %+v", reason, resp)
+			}
+		}
+	})
+
+	t.Run("missing curb.yaml returns empty JSON", func(t *testing.T) {
+		if err := os.Remove(filepath.Join(repoDir, "curb.yaml")); err != nil {
+			t.Fatalf("Remove curb.yaml: %v", err)
+		}
+		resp := runHook(t, `{"terminationReason":"NO_TOOL_CALL","continuationActive":false}`)
+		if resp.Decision != "" || resp.Reason != "" {
+			t.Fatalf("expected empty decision when curb.yaml missing, got %+v", resp)
 		}
 	})
 }

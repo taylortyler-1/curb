@@ -8,10 +8,14 @@ import (
 	"strings"
 )
 
-const DefaultPlatform = "claude-code"
+const (
+	DefaultPlatform           = "claude-code"
+	antigravityHookConfigPath = ".agents/hooks.json"
+)
 
 var supportedPlatforms = []string{
 	"claude-code",
+	"antigravity",
 	"cursor",
 	"gemini",
 	"codex",
@@ -43,6 +47,37 @@ if command -v curb >/dev/null 2>&1; then
   curb check --changed --config curb.yaml --format claude-stop
 else
   go tool curb check --changed --config curb.yaml --format claude-stop
+fi
+`
+
+const antigravityStopHookScript = `#!/usr/bin/env bash
+set -euo pipefail
+
+# Read Antigravity Stop hook JSON payload (camelCase protojson).
+input="$(cat)"
+
+# Skip on Stop hook retries or non-normal terminations (e.g. USER_CANCELED, ERROR).
+if grep -qE '"continuationActive"[[:space:]]*:[[:space:]]*true' <<< "$input" || \
+  ! grep -qE '"terminationReason"[[:space:]]*:[[:space:]]*"NO_TOOL_CALL"' <<< "$input"; then
+  printf '{}\n'
+  exit 0
+fi
+
+# Resolve repo root safely regardless of cwd (Antigravity runs hooks from .agents/).
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+repo_root="$(git -C "$script_dir" rev-parse --show-toplevel 2>/dev/null || git rev-parse --show-toplevel 2>/dev/null || (cd -- "$script_dir/.." && pwd))"
+cd "$repo_root"
+
+# Skip when curb.yaml is absent.
+if [ ! -f curb.yaml ]; then
+  printf '{}\n'
+  exit 0
+fi
+
+if command -v curb >/dev/null 2>&1; then
+  curb check --changed --config curb.yaml --format antigravity-stop
+else
+  go tool curb check --changed --config curb.yaml --format antigravity-stop
 fi
 `
 
@@ -143,6 +178,19 @@ func DefaultScriptPath(platform string) (string, error) {
 	}
 }
 
+// DefaultHookConfigPath returns the default platform hook config file path.
+// It returns an empty string for platforms that do not scaffold a hook config file.
+func DefaultHookConfigPath(platform string) (string, error) {
+	p, err := NormalizePlatform(platform)
+	if err != nil {
+		return "", err
+	}
+	if p == "antigravity" {
+		return antigravityHookConfigPath, nil
+	}
+	return "", nil
+}
+
 // HookScript returns the generated hook script contents for a platform.
 // It returns an empty string for "ci".
 func HookScript(platform string) (string, error) {
@@ -153,6 +201,8 @@ func HookScript(platform string) (string, error) {
 	switch p {
 	case "claude-code":
 		return claudeStopHookScript, nil
+	case "antigravity":
+		return antigravityStopHookScript, nil
 	case "gemini", "codex":
 		return stopHookScriptTemplate, nil
 	case "cursor":
@@ -164,6 +214,19 @@ func HookScript(platform string) (string, error) {
 	default:
 		return "", fmt.Errorf("unsupported platform %q", platform)
 	}
+}
+
+// HookConfig returns the generated hook config file contents for a platform.
+// It returns an empty string for platforms that do not scaffold a hook config file.
+func HookConfig(platform, scriptPath string) (string, error) {
+	p, err := NormalizePlatform(platform)
+	if err != nil {
+		return "", err
+	}
+	if p == "antigravity" {
+		return antigravityHookConfig(antigravityHookConfigPath, scriptPath), nil
+	}
+	return "", nil
 }
 
 // SetupSnippet returns the copy-pasteable configuration instructions for a platform.
@@ -196,6 +259,15 @@ Claude Code (.claude/settings.json):
   }
 }
 `, cmd), nil
+
+	case "antigravity":
+		return fmt.Sprintf(`
+Next step: Antigravity automatically discovers Stop hooks from .agents/hooks.json.
+The script emits Antigravity Stop hook JSON directly via --format antigravity-stop (no jq or python3 required).
+If .agents/hooks.json already existed, add this entry to it:
+
+Antigravity (.agents/hooks.json):
+%s`, antigravityHookConfig(antigravityHookConfigPath, scriptPath)), nil
 
 	case "cursor":
 		return fmt.Sprintf(`
@@ -318,6 +390,60 @@ func WriteHookScriptForPlatform(path, platform string, force bool) (created bool
 		return false, nil
 	}
 	return writeFile(path, []byte(script), 0755, force)
+}
+
+// WriteHookConfigForPlatform writes a platform's hook configuration file (such as .agents/hooks.json).
+func WriteHookConfigForPlatform(path, platform, scriptPath string, force bool) (created bool, err error) {
+	p, err := NormalizePlatform(platform)
+	if err != nil {
+		return false, err
+	}
+	if p != "antigravity" {
+		return false, nil
+	}
+	return writeFile(path, []byte(antigravityHookConfig(path, scriptPath)), 0644, force)
+}
+
+func antigravityHookConfig(configPath, scriptPath string) string {
+	cmd := antigravityHookCommand(configPath, scriptPath)
+	return fmt.Sprintf(`{
+  "curb": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": %q,
+        "timeout": 30
+      }
+    ]
+  }
+}
+`, cmd)
+}
+
+func antigravityHookCommand(configPath, scriptPath string) string {
+	if strings.TrimSpace(scriptPath) == "" {
+		scriptPath = "scripts/curb-stop-hook.sh"
+	}
+	if filepath.IsAbs(scriptPath) {
+		return filepath.ToSlash(scriptPath)
+	}
+
+	baseDir := filepath.Dir(configPath)
+	if configPath == "" || filepath.IsAbs(configPath) {
+		baseDir = filepath.Dir(antigravityHookConfigPath)
+	}
+	if rel, err := filepath.Rel(baseDir, scriptPath); err == nil {
+		return formatRelativeCommand(rel)
+	}
+	return "./" + strings.TrimPrefix(filepath.ToSlash(scriptPath), "./")
+}
+
+func formatRelativeCommand(rel string) string {
+	rel = filepath.ToSlash(rel)
+	if rel == "." || rel == ".." || strings.HasPrefix(rel, "../") || strings.HasPrefix(rel, "./") {
+		return rel
+	}
+	return "./" + rel
 }
 
 func writeFile(path string, content []byte, perm os.FileMode, force bool) (bool, error) {
