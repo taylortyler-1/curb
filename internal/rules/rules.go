@@ -3,7 +3,6 @@ package rules
 import (
 	"errors"
 	"fmt"
-	"go/ast"
 	"go/parser"
 	"go/token"
 	"io/fs"
@@ -16,57 +15,183 @@ import (
 	"github.com/taylortyler-1/curb/internal/config"
 )
 
+const (
+	RuleForbidImports = "forbid_imports"
+	RuleAllowImports  = "allow_imports"
+	RuleRequireFiles  = "require_files"
+)
+
+// Violation is the uniform, self-describing finding record emitted by all
+// curb rules and shared across output formatters, baselines, and waivers.
 type Violation struct {
-	File        string
-	Line        int
-	Col         int
-	Layer       string
-	Rule        string
-	Import      string
-	MissingFile string
-	FixHint     string
+	Scope   string
+	Rule    string
+	Subject string
+	Message string
+	File    string
+	Line    int
+	Col     int
+	FixHint string
+	Example string
+}
+
+// ChangeStatus classifies how a file changed in a diff.
+type ChangeStatus string
+
+const (
+	ChangeAdded    ChangeStatus = "added"
+	ChangeModified ChangeStatus = "modified"
+	ChangeDeleted  ChangeStatus = "deleted"
+	ChangeRenamed  ChangeStatus = "renamed"
+)
+
+// FileChange describes a single touched file in a diff or working tree.
+// For renames, Path is the destination path and OldPath is the source path.
+type FileChange struct {
+	Path    string
+	OldPath string
+	Status  ChangeStatus
+}
+
+// Options configures a single rules.Run evaluation pass.
+type Options struct {
+	// FilterFiles limits rule evaluation to Files and non-deleted Changes
+	// instead of walking entire layer directories. Filtering is also active
+	// whenever Files or Changes is non-empty.
+	FilterFiles bool
+	// Files lists explicitly targeted file paths (for example from --files).
+	Files []string
+	// Changes lists structured diff changes (for example from --staged or
+	// --changed). Deleted entries are skipped by import and file-layout rules
+	// while remaining available to future diff-aware guards.
+	Changes []FileChange
+}
+
+func (o Options) filterActive() bool {
+	return o.FilterFiles || len(o.Files) > 0 || len(o.Changes) > 0
+}
+
+func (o Options) effectiveFiles() []string {
+	if len(o.Files) == 0 && len(o.Changes) == 0 {
+		return nil
+	}
+	files := make([]string, 0, len(o.Files)+len(o.Changes))
+	files = append(files, o.Files...)
+	for _, c := range o.Changes {
+		if c.Status == ChangeDeleted {
+			continue
+		}
+		files = append(files, c.Path)
+	}
+	return files
+}
+
+// Run evaluates all configured rules in a single pass, parsing each touched
+// Go source file at most once for AST/import rules and keeping directory-based
+// file rules decoupled from language parsing.
+func Run(cfg *config.Config, opts Options) ([]Violation, error) {
+	return runWithCache(cfg, opts, newImportCache())
+}
+
+func runWithCache(cfg *config.Config, opts Options, cache *importCache) ([]Violation, error) {
+	if cfg == nil {
+		return nil, errors.New("config is nil")
+	}
+
+	var filter *fileFilter
+	if opts.filterActive() {
+		files := opts.effectiveFiles()
+		if len(files) == 0 {
+			return nil, nil
+		}
+		filter = newFileFilter(files)
+		if len(filter.files) == 0 {
+			return nil, nil
+		}
+	}
+
+	importViolations, err := runImportRules(cfg, filter, cache, true, true)
+	if err != nil {
+		return nil, err
+	}
+
+	fileViolations, err := checkRequireFiles(cfg, filter)
+	if err != nil {
+		return nil, err
+	}
+
+	violations := make([]Violation, 0, len(importViolations)+len(fileViolations))
+	violations = append(violations, importViolations...)
+	violations = append(violations, fileViolations...)
+	return violations, nil
+}
+
+type parsedImport struct {
+	path string
+	line int
+	col  int
+}
+
+type parsedFile struct {
+	path    string
+	imports []parsedImport
+}
+
+type importCache struct {
+	fset       *token.FileSet
+	files      map[string]*parsedFile
+	parseCount int
+}
+
+func newImportCache() *importCache {
+	return &importCache{
+		fset:  token.NewFileSet(),
+		files: make(map[string]*parsedFile),
+	}
+}
+
+func (c *importCache) parse(path string) (*parsedFile, error) {
+	clean := filepath.Clean(path)
+	if pf, ok := c.files[clean]; ok {
+		return pf, nil
+	}
+
+	c.parseCount++
+	file, err := parser.ParseFile(c.fset, clean, nil, parser.ImportsOnly)
+	if err != nil {
+		return nil, fmt.Errorf("parsing %s: %w", clean, err)
+	}
+
+	imports := make([]parsedImport, 0, len(file.Imports))
+	for _, imp := range file.Imports {
+		impPath, err := strconv.Unquote(imp.Path.Value)
+		if err != nil {
+			continue
+		}
+		pos := c.fset.Position(imp.Pos())
+		imports = append(imports, parsedImport{
+			path: impPath,
+			line: pos.Line,
+			col:  pos.Column,
+		})
+	}
+
+	pf := &parsedFile{
+		path:    filepath.ToSlash(clean),
+		imports: imports,
+	}
+	c.files[clean] = pf
+	return pf, nil
 }
 
 func CheckForbidImports(cfg *config.Config) ([]Violation, error) {
-	return checkForbidImports(cfg, nil)
+	return runImportRules(cfg, nil, newImportCache(), true, false)
 }
 
 // CheckForbidImportsForFiles behaves like CheckForbidImports, but only inspects
 // the specified file paths instead of walking each layer directory.
 func CheckForbidImportsForFiles(cfg *config.Config, files []string) ([]Violation, error) {
-	return checkForbidImports(cfg, newFileFilter(files))
-}
-
-func checkForbidImports(cfg *config.Config, filter *fileFilter) ([]Violation, error) {
-	var violations []Violation
-	fset := token.NewFileSet()
-
-	for _, layer := range cfg.Layers {
-		if len(layer.ForbidImports.Imports) == 0 {
-			continue
-		}
-
-		fixHint := layer.ForbidImports.FixHintOr(layer.FixHint)
-		err := walkLayerImports(fset, layer.Path, filter, func(path string, imp *ast.ImportSpec, impPath string) {
-			if isForbidden(impPath, layer.ForbidImports.Imports) {
-				pos := fset.Position(imp.Pos())
-				violations = append(violations, Violation{
-					File:    filepath.ToSlash(path),
-					Line:    pos.Line,
-					Col:     pos.Column,
-					Layer:   layer.Name,
-					Rule:    "forbid_imports",
-					Import:  impPath,
-					FixHint: fixHint,
-				})
-			}
-		})
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	return violations, nil
+	return runImportRules(cfg, newFileFilter(files), newImportCache(), true, false)
 }
 
 // CheckAllowImports checks that every non-test Go file under each layer with
@@ -74,44 +199,74 @@ func checkForbidImports(cfg *config.Config, filter *fileFilter) ([]Violation, er
 // Entries match exact import paths unless suffixed with "/...", which matches
 // the package and all of its subpackages.
 func CheckAllowImports(cfg *config.Config) ([]Violation, error) {
-	return checkAllowImports(cfg, nil)
+	return runImportRules(cfg, nil, newImportCache(), false, true)
 }
 
 // CheckAllowImportsForFiles behaves like CheckAllowImports, but only inspects
 // the specified file paths instead of walking each layer directory.
 func CheckAllowImportsForFiles(cfg *config.Config, files []string) ([]Violation, error) {
-	return checkAllowImports(cfg, newFileFilter(files))
+	return runImportRules(cfg, newFileFilter(files), newImportCache(), false, true)
 }
 
-func checkAllowImports(cfg *config.Config, filter *fileFilter) ([]Violation, error) {
-	var violations []Violation
-	fset := token.NewFileSet()
+func runImportRules(cfg *config.Config, filter *fileFilter, cache *importCache, checkForbid, checkAllow bool) ([]Violation, error) {
+	var (
+		forbidViolations []Violation
+		allowViolations  []Violation
+	)
 
 	for _, layer := range cfg.Layers {
-		if !layer.AllowImports.IsActive() {
+		forbidActive := checkForbid && len(layer.ForbidImports.Imports) > 0
+		allowActive := checkAllow && layer.AllowImports.IsActive()
+		if !forbidActive && !allowActive {
 			continue
 		}
 
-		fixHint := layer.AllowImports.FixHintOr(layer.FixHint)
-		err := walkLayerImports(fset, layer.Path, filter, func(path string, imp *ast.ImportSpec, impPath string) {
-			if !isAllowed(impPath, layer.AllowImports.Imports) {
-				pos := fset.Position(imp.Pos())
-				violations = append(violations, Violation{
-					File:    filepath.ToSlash(path),
-					Line:    pos.Line,
-					Col:     pos.Column,
-					Layer:   layer.Name,
-					Rule:    "allow_imports",
-					Import:  impPath,
-					FixHint: fixHint,
-				})
+		forbidMeta := layer.ForbidImports.Meta().WithDefaults(layer.Meta())
+		allowMeta := layer.AllowImports.Meta().WithDefaults(layer.Meta())
+
+		err := walkLayerGoFiles(layer.Path, filter, func(path string) error {
+			pf, err := cache.parse(path)
+			if err != nil {
+				return err
 			}
+			for _, imp := range pf.imports {
+				if forbidActive && isForbidden(imp.path, layer.ForbidImports.Imports) {
+					forbidViolations = append(forbidViolations, Violation{
+						Scope:   layer.Name,
+						Rule:    RuleForbidImports,
+						Subject: imp.path,
+						Message: fmt.Sprintf("[%s] forbidden import %q", layer.Name, imp.path),
+						File:    pf.path,
+						Line:    imp.line,
+						Col:     imp.col,
+						FixHint: forbidMeta.FixHint,
+						Example: forbidMeta.Example,
+					})
+				}
+				if allowActive && !isAllowed(imp.path, layer.AllowImports.Imports) {
+					allowViolations = append(allowViolations, Violation{
+						Scope:   layer.Name,
+						Rule:    RuleAllowImports,
+						Subject: imp.path,
+						Message: fmt.Sprintf("[%s] import %q is not in allow_imports", layer.Name, imp.path),
+						File:    pf.path,
+						Line:    imp.line,
+						Col:     imp.col,
+						FixHint: allowMeta.FixHint,
+						Example: allowMeta.Example,
+					})
+				}
+			}
+			return nil
 		})
 		if err != nil {
 			return nil, err
 		}
 	}
 
+	violations := make([]Violation, 0, len(forbidViolations)+len(allowViolations))
+	violations = append(violations, forbidViolations...)
+	violations = append(violations, allowViolations...)
 	return violations, nil
 }
 
@@ -178,7 +333,7 @@ func hasSkippedSegment(rel string) bool {
 	return false
 }
 
-func walkLayerImports(fset *token.FileSet, root string, filter *fileFilter, fn func(path string, imp *ast.ImportSpec, impPath string)) error {
+func walkLayerGoFiles(root string, filter *fileFilter, fn func(path string) error) error {
 	root = filepath.Clean(root)
 	if _, err := os.Stat(root); errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -186,24 +341,11 @@ func walkLayerImports(fset *token.FileSet, root string, filter *fileFilter, fn f
 		return err
 	}
 
-	checkFile := func(path string) error {
+	visitFile := func(path string) error {
 		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 			return nil
 		}
-
-		file, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
-		if err != nil {
-			return fmt.Errorf("parsing %s: %w", path, err)
-		}
-
-		for _, imp := range file.Imports {
-			impPath, err := strconv.Unquote(imp.Path.Value)
-			if err != nil {
-				continue
-			}
-			fn(path, imp, impPath)
-		}
-		return nil
+		return fn(path)
 	}
 
 	if filter != nil {
@@ -222,7 +364,7 @@ func walkLayerImports(fset *token.FileSet, root string, filter *fileFilter, fn f
 			if info.IsDir() {
 				continue
 			}
-			if err := checkFile(f); err != nil {
+			if err := visitFile(f); err != nil {
 				return err
 			}
 		}
@@ -239,7 +381,7 @@ func walkLayerImports(fset *token.FileSet, root string, filter *fileFilter, fn f
 			}
 			return nil
 		}
-		return checkFile(path)
+		return visitFile(path)
 	})
 }
 
@@ -307,7 +449,7 @@ func checkRequireFiles(cfg *config.Config, filter *fileFilter) ([]Violation, err
 			}
 		}
 
-		fixHint := layer.RequireFiles.FixHintOr(layer.FixHint)
+		meta := layer.RequireFiles.Meta().WithDefaults(layer.Meta())
 		root := filepath.Clean(layer.Path)
 		info, err := os.Stat(root)
 		if errors.Is(err, os.ErrNotExist) {
@@ -352,11 +494,13 @@ func checkRequireFiles(cfg *config.Config, filter *fileFilter) ([]Violation, err
 				}
 				if !matched {
 					violations = append(violations, Violation{
-						File:        filepath.ToSlash(path),
-						Layer:       layer.Name,
-						Rule:        "require_files",
-						MissingFile: pattern,
-						FixHint:     fixHint,
+						Scope:   layer.Name,
+						Rule:    RuleRequireFiles,
+						Subject: pattern,
+						Message: fmt.Sprintf("[%s] missing required file %q", layer.Name, pattern),
+						File:    filepath.ToSlash(path),
+						FixHint: meta.FixHint,
+						Example: meta.Example,
 					})
 				}
 			}

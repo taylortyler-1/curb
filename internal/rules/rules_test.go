@@ -78,25 +78,28 @@ func TestCheckRequireFiles(t *testing.T) {
 
 		want := []Violation{
 			{
-				File:        filepath.ToSlash(filepath.Join(root, "orders")),
-				Layer:       "features",
-				Rule:        "require_files",
-				MissingFile: "*_test.go",
-				FixHint:     "Add doc.go and tests.",
+				Scope:   "features",
+				Rule:    RuleRequireFiles,
+				Subject: "*_test.go",
+				Message: `[features] missing required file "*_test.go"`,
+				File:    filepath.ToSlash(filepath.Join(root, "orders")),
+				FixHint: "Add doc.go and tests.",
 			},
 			{
-				File:        filepath.ToSlash(filepath.Join(root, "users")),
-				Layer:       "features",
-				Rule:        "require_files",
-				MissingFile: "doc.go",
-				FixHint:     "Add doc.go and tests.",
+				Scope:   "features",
+				Rule:    RuleRequireFiles,
+				Subject: "doc.go",
+				Message: `[features] missing required file "doc.go"`,
+				File:    filepath.ToSlash(filepath.Join(root, "users")),
+				FixHint: "Add doc.go and tests.",
 			},
 			{
-				File:        filepath.ToSlash(filepath.Join(root, "users")),
-				Layer:       "features",
-				Rule:        "require_files",
-				MissingFile: "*_test.go",
-				FixHint:     "Add doc.go and tests.",
+				Scope:   "features",
+				Rule:    RuleRequireFiles,
+				Subject: "*_test.go",
+				Message: `[features] missing required file "*_test.go"`,
+				File:    filepath.ToSlash(filepath.Join(root, "users")),
+				FixHint: "Add doc.go and tests.",
 			},
 		}
 
@@ -366,8 +369,8 @@ import "testing"
 
 		for i, wantImp := range wantImports {
 			v := violations[i]
-			if v.Rule != "allow_imports" || v.Import != wantImp || v.FixHint != "Only approved packages are allowed." || v.Layer != "domain" {
-				t.Errorf("violation[%d] = %+v, want rule=allow_imports import=%q fix_hint=%q", i, v, wantImp, "Only approved packages are allowed.")
+			if v.Rule != RuleAllowImports || v.Subject != wantImp || v.FixHint != "Only approved packages are allowed." || v.Scope != "domain" {
+				t.Errorf("violation[%d] = %+v, want rule=allow_imports subject=%q fix_hint=%q", i, v, wantImp, "Only approved packages are allowed.")
 			}
 		}
 	})
@@ -397,7 +400,7 @@ import "fmt"
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if len(violations) != 1 || violations[0].Import != "fmt" || violations[0].FixHint != "No imports permitted." {
+		if len(violations) != 1 || violations[0].Subject != "fmt" || violations[0].FixHint != "No imports permitted." {
 			t.Fatalf("unexpected violations: %+v", violations)
 		}
 	})
@@ -488,8 +491,8 @@ import (
 		}
 		for i, wantImp := range wantImports {
 			v := violations[i]
-			if v.Rule != "forbid_imports" || v.Layer != "domain" || v.Import != wantImp || v.FixHint != "Keep domain pure." {
-				t.Errorf("violation[%d] = %+v, want rule=forbid_imports layer=domain import=%q fix_hint=%q", i, v, wantImp, "Keep domain pure.")
+			if v.Rule != RuleForbidImports || v.Scope != "domain" || v.Subject != wantImp || v.FixHint != "Keep domain pure." {
+				t.Errorf("violation[%d] = %+v, want rule=forbid_imports scope=domain subject=%q fix_hint=%q", i, v, wantImp, "Keep domain pure.")
 			}
 			if v.Line <= 0 || v.Col <= 0 {
 				t.Errorf("violation[%d] missing source position: %+v", i, v)
@@ -632,30 +635,33 @@ func TestFixtureRepos(t *testing.T) {
 		}
 		wantForbid := []Violation{
 			{
+				Scope:   "domain",
+				Rule:    RuleForbidImports,
+				Subject: "database/sql",
+				Message: `[domain] forbidden import "database/sql"`,
 				File:    "internal/domain/user.go",
 				Line:    5,
 				Col:     2,
-				Layer:   "domain",
-				Rule:    "forbid_imports",
-				Import:  "database/sql",
 				FixHint: "Keep transport and database details out of internal/domain.",
 			},
 			{
+				Scope:   "domain",
+				Rule:    RuleForbidImports,
+				Subject: "github.com/example/app/internal/store",
+				Message: `[domain] forbidden import "github.com/example/app/internal/store"`,
 				File:    "internal/domain/user.go",
 				Line:    6,
 				Col:     2,
-				Layer:   "domain",
-				Rule:    "forbid_imports",
-				Import:  "github.com/example/app/internal/store",
 				FixHint: "Keep transport and database details out of internal/domain.",
 			},
 			{
+				Scope:   "domain",
+				Rule:    RuleForbidImports,
+				Subject: "net/http/httptest",
+				Message: `[domain] forbidden import "net/http/httptest"`,
 				File:    "internal/domain/user.go",
 				Line:    7,
 				Col:     2,
-				Layer:   "domain",
-				Rule:    "forbid_imports",
-				Import:  "net/http/httptest",
 				FixHint: "Keep transport and database details out of internal/domain.",
 			},
 		}
@@ -674,12 +680,13 @@ func TestFixtureRepos(t *testing.T) {
 		}
 		wantAllow := []Violation{
 			{
+				Scope:   "domain",
+				Rule:    RuleAllowImports,
+				Subject: "github.com/example/app/internal/store",
+				Message: `[domain] import "github.com/example/app/internal/store" is not in allow_imports`,
 				File:    "internal/domain/user.go",
 				Line:    6,
 				Col:     2,
-				Layer:   "domain",
-				Rule:    "allow_imports",
-				Import:  "github.com/example/app/internal/store",
 				FixHint: "Domain packages may only import approved packages.",
 			},
 		}
@@ -693,18 +700,20 @@ func TestFixtureRepos(t *testing.T) {
 		}
 		wantFiles := []Violation{
 			{
-				File:        "internal/features/billing",
-				Layer:       "features",
-				Rule:        "require_files",
-				MissingFile: "doc.go",
-				FixHint:     "Add doc.go and unit tests to every feature package.",
+				Scope:   "features",
+				Rule:    RuleRequireFiles,
+				Subject: "doc.go",
+				Message: `[features] missing required file "doc.go"`,
+				File:    "internal/features/billing",
+				FixHint: "Add doc.go and unit tests to every feature package.",
 			},
 			{
-				File:        "internal/features/billing",
-				Layer:       "features",
-				Rule:        "require_files",
-				MissingFile: "*_test.go",
-				FixHint:     "Add doc.go and unit tests to every feature package.",
+				Scope:   "features",
+				Rule:    RuleRequireFiles,
+				Subject: "*_test.go",
+				Message: `[features] missing required file "*_test.go"`,
+				File:    "internal/features/billing",
+				FixHint: "Add doc.go and unit tests to every feature package.",
 			},
 		}
 		if len(fileV) != len(wantFiles) {
@@ -767,7 +776,7 @@ func TestCheckForFilesFilter(t *testing.T) {
 		if err != nil {
 			t.Fatalf("CheckAllowImportsForFiles: %v", err)
 		}
-		if len(allowV) != 1 || allowV[0].Import != "github.com/example/app/internal/store" {
+		if len(allowV) != 1 || allowV[0].Subject != "github.com/example/app/internal/store" {
 			t.Fatalf("unexpected allow violations: %+v", allowV)
 		}
 		fileV, err = CheckRequireFilesForFiles(cfg, files)
@@ -977,4 +986,206 @@ import (
 	if len(fileV) != 1 || fileV[0].FixHint != "Files hint." {
 		t.Fatalf("file violations = %+v", fileV)
 	}
+}
+
+func TestRunEngine(t *testing.T) {
+	t.Run("rejects nil config", func(t *testing.T) {
+		if _, err := Run(nil, Options{}); err == nil {
+			t.Fatal("expected error for nil config, got nil")
+		}
+	})
+
+	t.Run("parses each touched file once across rules and overlapping layers", func(t *testing.T) {
+		root := t.TempDir()
+		domainDir := filepath.Join(root, "domain")
+		writeTestFile(t, filepath.Join(domainDir, "user.go"), `package domain
+
+import (
+	"database/sql"
+	"net/http"
+)
+`)
+		writeTestFile(t, filepath.Join(domainDir, "user_test.go"), "package domain\n\nimport \"testing\"\n")
+
+		cfg := &config.Config{
+			Version: 1,
+			Layers: []config.Layer{
+				{
+					Name:    "domain",
+					Path:    domainDir,
+					FixHint: "Layer hint.",
+					Example: "internal/domain/example.go",
+					ForbidImports: config.ImportRule{
+						Imports: []string{"database/sql"},
+						FixHint: "Forbid hint.",
+						Example: "internal/store/user_store.go",
+					},
+					AllowImports: config.ImportRule{
+						Imports: []string{"context"},
+					},
+					RequireFiles: config.FileRule{
+						Files: []string{"doc.go"},
+					},
+				},
+				{
+					Name: "all",
+					Path: root,
+					ForbidImports: config.ImportRule{
+						Imports: []string{"net/http"},
+					},
+				},
+			},
+		}
+
+		cache := newImportCache()
+		violations, err := runWithCache(cfg, Options{}, cache)
+		if err != nil {
+			t.Fatalf("runWithCache: %v", err)
+		}
+		if cache.parseCount != 1 {
+			t.Fatalf("parseCount = %d, want 1 (user.go should be parsed once across all rules and overlapping layers)", cache.parseCount)
+		}
+
+		want := []Violation{
+			{
+				Scope:   "domain",
+				Rule:    RuleForbidImports,
+				Subject: "database/sql",
+				Message: `[domain] forbidden import "database/sql"`,
+				File:    filepath.ToSlash(filepath.Join(domainDir, "user.go")),
+				Line:    4,
+				Col:     2,
+				FixHint: "Forbid hint.",
+				Example: "internal/store/user_store.go",
+			},
+			{
+				Scope:   "all",
+				Rule:    RuleForbidImports,
+				Subject: "net/http",
+				Message: `[all] forbidden import "net/http"`,
+				File:    filepath.ToSlash(filepath.Join(domainDir, "user.go")),
+				Line:    5,
+				Col:     2,
+			},
+			{
+				Scope:   "domain",
+				Rule:    RuleAllowImports,
+				Subject: "database/sql",
+				Message: `[domain] import "database/sql" is not in allow_imports`,
+				File:    filepath.ToSlash(filepath.Join(domainDir, "user.go")),
+				Line:    4,
+				Col:     2,
+				FixHint: "Layer hint.",
+				Example: "internal/domain/example.go",
+			},
+			{
+				Scope:   "domain",
+				Rule:    RuleAllowImports,
+				Subject: "net/http",
+				Message: `[domain] import "net/http" is not in allow_imports`,
+				File:    filepath.ToSlash(filepath.Join(domainDir, "user.go")),
+				Line:    5,
+				Col:     2,
+				FixHint: "Layer hint.",
+				Example: "internal/domain/example.go",
+			},
+			{
+				Scope:   "domain",
+				Rule:    RuleRequireFiles,
+				Subject: "doc.go",
+				Message: `[domain] missing required file "doc.go"`,
+				File:    filepath.ToSlash(domainDir),
+				FixHint: "Layer hint.",
+				Example: "internal/domain/example.go",
+			},
+		}
+		if len(violations) != len(want) {
+			t.Fatalf("got %d violations (%+v), want %d", len(violations), violations, len(want))
+		}
+		for i := range want {
+			if violations[i] != want[i] {
+				t.Errorf("violation[%d] = %+v, want %+v", i, violations[i], want[i])
+			}
+		}
+	})
+
+	t.Run("require_files only performs zero AST parses", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, filepath.Join(root, "broken.go"), "not valid go {{{")
+
+		cfg := &config.Config{
+			Version: 1,
+			Layers: []config.Layer{
+				{
+					Name:         "features",
+					Path:         root,
+					RequireFiles: config.FileRule{Files: []string{"doc.go"}},
+				},
+			},
+		}
+
+		cache := newImportCache()
+		violations, err := runWithCache(cfg, Options{}, cache)
+		if err != nil {
+			t.Fatalf("runWithCache: %v", err)
+		}
+		if cache.parseCount != 0 {
+			t.Fatalf("parseCount = %d, want 0", cache.parseCount)
+		}
+		if len(violations) != 1 || violations[0].Rule != RuleRequireFiles {
+			t.Fatalf("unexpected violations: %+v", violations)
+		}
+	})
+
+	t.Run("structured Changes skips deletions and respects active filter", func(t *testing.T) {
+		root := t.TempDir()
+		badFile := filepath.Join(root, "bad.go")
+		cleanFile := filepath.Join(root, "clean.go")
+		deletedFile := filepath.Join(root, "deleted.go")
+		renamedFile := filepath.Join(root, "renamed.go")
+
+		writeTestFile(t, badFile, "package pkg\n\nimport \"database/sql\"\n")
+		writeTestFile(t, cleanFile, "package pkg\n\nimport \"context\"\n")
+		writeTestFile(t, renamedFile, "package pkg\n\nimport \"database/sql\"\n")
+
+		cfg := &config.Config{
+			Version: 1,
+			Layers: []config.Layer{
+				{
+					Name:          "pkg",
+					Path:          root,
+					ForbidImports: config.ImportRule{Imports: []string{"database/sql"}},
+				},
+			},
+		}
+
+		// Delete-only change list skips walking the repo and ignores badFile.
+		violations, err := Run(cfg, Options{
+			FilterFiles: true,
+			Changes: []FileChange{
+				{Path: deletedFile, Status: ChangeDeleted},
+			},
+		})
+		if err != nil {
+			t.Fatalf("delete-only Run: %v", err)
+		}
+		if len(violations) != 0 {
+			t.Fatalf("expected no violations for delete-only filter, got %+v", violations)
+		}
+
+		// Renamed file is checked while untouched badFile is ignored.
+		violations, err = Run(cfg, Options{
+			Changes: []FileChange{
+				{Path: cleanFile, Status: ChangeModified},
+				{OldPath: "old.go", Path: renamedFile, Status: ChangeRenamed},
+				{Path: deletedFile, Status: ChangeDeleted},
+			},
+		})
+		if err != nil {
+			t.Fatalf("changes Run: %v", err)
+		}
+		if len(violations) != 1 || violations[0].File != filepath.ToSlash(renamedFile) {
+			t.Fatalf("expected single violation on renamed file, got %+v", violations)
+		}
+	})
 }

@@ -9,9 +9,77 @@ import (
 	"go.yaml.in/yaml/v4"
 )
 
+// Supported optional metadata values for severity, stage, and waiver fields.
+const (
+	SeverityError = "error"
+	SeverityWarn  = "warn"
+	SeverityAudit = "audit"
+
+	StageEdit   = "edit"
+	StageStop   = "stop"
+	StageCI     = "ci"
+	StageDeploy = "deploy"
+
+	WaiverForbidden     = "forbidden"
+	WaiverRequireReason = "require_reason"
+	WaiverAudit         = "audit"
+)
+
+// RuleMeta holds optional metadata shared by layers, rules, and guards.
+type RuleMeta struct {
+	FixHint  string
+	Example  string
+	Severity string
+	Stage    string
+	Waiver   string
+}
+
+// WithDefaults returns a copy of m with empty fields filled from fallback.
+func (m RuleMeta) WithDefaults(fallback RuleMeta) RuleMeta {
+	if m.FixHint == "" {
+		m.FixHint = fallback.FixHint
+	}
+	if m.Example == "" {
+		m.Example = fallback.Example
+	}
+	if m.Severity == "" {
+		m.Severity = fallback.Severity
+	}
+	if m.Stage == "" {
+		m.Stage = fallback.Stage
+	}
+	if m.Waiver == "" {
+		m.Waiver = fallback.Waiver
+	}
+	return m
+}
+
 type Config struct {
 	Version int     `yaml:"version"`
 	Layers  []Layer `yaml:"layers"`
+	Guards  []Guard `yaml:"guards,omitempty"`
+}
+
+// Guard reserves the top-level guards section for language-agnostic diff and
+// content rules while preserving strict YAML decoding on version 1 configs.
+type Guard struct {
+	Name     string `yaml:"name"`
+	FixHint  string `yaml:"fix_hint"`
+	Example  string `yaml:"example"`
+	Severity string `yaml:"severity"`
+	Stage    string `yaml:"stage"`
+	Waiver   string `yaml:"waiver"`
+}
+
+// Meta returns the guard's optional rule metadata.
+func (g Guard) Meta() RuleMeta {
+	return RuleMeta{
+		FixHint:  g.FixHint,
+		Example:  g.Example,
+		Severity: g.Severity,
+		Stage:    g.Stage,
+		Waiver:   g.Waiver,
+	}
 }
 
 type Layer struct {
@@ -21,14 +89,44 @@ type Layer struct {
 	AllowImports  ImportRule `yaml:"allow_imports"`
 	RequireFiles  FileRule   `yaml:"require_files"`
 	FixHint       string     `yaml:"fix_hint"`
+	Example       string     `yaml:"example"`
+	Severity      string     `yaml:"severity"`
+	Stage         string     `yaml:"stage"`
+	Waiver        string     `yaml:"waiver"`
+}
+
+// Meta returns the layer's optional rule metadata.
+func (l Layer) Meta() RuleMeta {
+	return RuleMeta{
+		FixHint:  l.FixHint,
+		Example:  l.Example,
+		Severity: l.Severity,
+		Stage:    l.Stage,
+		Waiver:   l.Waiver,
+	}
 }
 
 // ImportRule configures forbid_imports or allow_imports for a layer.
 // In YAML it accepts either a shorthand list of import paths or a mapping
-// with rule-specific fields (imports, fix_hint).
+// with rule-specific fields (imports, fix_hint, example, severity, stage, waiver).
 type ImportRule struct {
-	Imports []string `yaml:"imports"`
-	FixHint string   `yaml:"fix_hint"`
+	Imports  []string `yaml:"imports"`
+	FixHint  string   `yaml:"fix_hint"`
+	Example  string   `yaml:"example"`
+	Severity string   `yaml:"severity"`
+	Stage    string   `yaml:"stage"`
+	Waiver   string   `yaml:"waiver"`
+}
+
+// Meta returns the rule's optional metadata.
+func (r ImportRule) Meta() RuleMeta {
+	return RuleMeta{
+		FixHint:  r.FixHint,
+		Example:  r.Example,
+		Severity: r.Severity,
+		Stage:    r.Stage,
+		Waiver:   r.Waiver,
+	}
 }
 
 // IsActive reports whether the rule was explicitly configured (including an
@@ -41,6 +139,14 @@ func (r ImportRule) IsActive() bool {
 func (r ImportRule) FixHintOr(fallback string) string {
 	if r.FixHint != "" {
 		return r.FixHint
+	}
+	return fallback
+}
+
+// ExampleOr returns the rule's own example if set, otherwise fallback.
+func (r ImportRule) ExampleOr(fallback string) string {
+	if r.Example != "" {
+		return r.Example
 	}
 	return fallback
 }
@@ -80,16 +186,39 @@ func (r *ImportRule) UnmarshalYAML(node *yaml.Node) error {
 
 // FileRule configures require_files for a layer.
 // In YAML it accepts either a shorthand list of file patterns or a mapping
-// with rule-specific fields (files, fix_hint).
+// with rule-specific fields (files, fix_hint, example, severity, stage, waiver).
 type FileRule struct {
-	Files   []string `yaml:"files"`
-	FixHint string   `yaml:"fix_hint"`
+	Files    []string `yaml:"files"`
+	FixHint  string   `yaml:"fix_hint"`
+	Example  string   `yaml:"example"`
+	Severity string   `yaml:"severity"`
+	Stage    string   `yaml:"stage"`
+	Waiver   string   `yaml:"waiver"`
+}
+
+// Meta returns the rule's optional metadata.
+func (r FileRule) Meta() RuleMeta {
+	return RuleMeta{
+		FixHint:  r.FixHint,
+		Example:  r.Example,
+		Severity: r.Severity,
+		Stage:    r.Stage,
+		Waiver:   r.Waiver,
+	}
 }
 
 // FixHintOr returns the rule's own fix_hint if set, otherwise fallback.
 func (r FileRule) FixHintOr(fallback string) string {
 	if r.FixHint != "" {
 		return r.FixHint
+	}
+	return fallback
+}
+
+// ExampleOr returns the rule's own example if set, otherwise fallback.
+func (r FileRule) ExampleOr(fallback string) string {
+	if r.Example != "" {
+		return r.Example
 	}
 	return fallback
 }
@@ -146,9 +275,27 @@ func isMappingValueNull(node *yaml.Node, key string) bool {
 	return false
 }
 
+func validateRuleMeta(label string, meta RuleMeta, errs *[]string) {
+	switch meta.Severity {
+	case "", SeverityError, SeverityWarn, SeverityAudit:
+	default:
+		*errs = append(*errs, fmt.Sprintf("%s: invalid severity %q (valid: %s, %s, %s)", label, meta.Severity, SeverityError, SeverityWarn, SeverityAudit))
+	}
+	switch meta.Stage {
+	case "", StageEdit, StageStop, StageCI, StageDeploy:
+	default:
+		*errs = append(*errs, fmt.Sprintf("%s: invalid stage %q (valid: %s, %s, %s, %s)", label, meta.Stage, StageEdit, StageStop, StageCI, StageDeploy))
+	}
+	switch meta.Waiver {
+	case "", WaiverForbidden, WaiverRequireReason, WaiverAudit:
+	default:
+		*errs = append(*errs, fmt.Sprintf("%s: invalid waiver %q (valid: %s, %s, %s)", label, meta.Waiver, WaiverForbidden, WaiverRequireReason, WaiverAudit))
+	}
+}
+
 // Validate checks that the configuration contains a supported version, valid
-// layer definitions, and valid rule entries. It collects all problems into a
-// single readable error message.
+// layer and guard definitions, and valid rule entries. It collects all problems
+// into a single readable error message.
 func (c *Config) Validate() error {
 	if c == nil {
 		return fmt.Errorf("invalid config: config is nil")
@@ -164,7 +311,7 @@ func (c *Config) Validate() error {
 		errs = append(errs, fmt.Sprintf("unsupported version %d (supported: 1)", c.Version))
 	}
 
-	if len(c.Layers) == 0 {
+	if len(c.Layers) == 0 && len(c.Guards) == 0 {
 		errs = append(errs, "layers must contain at least one entry")
 	}
 
@@ -187,6 +334,11 @@ func (c *Config) Validate() error {
 		if strings.TrimSpace(layer.Path) == "" {
 			errs = append(errs, fmt.Sprintf("%s: path is required", label))
 		}
+
+		validateRuleMeta(label, layer.Meta(), &errs)
+		validateRuleMeta(label+".forbid_imports", layer.ForbidImports.Meta(), &errs)
+		validateRuleMeta(label+".allow_imports", layer.AllowImports.Meta(), &errs)
+		validateRuleMeta(label+".require_files", layer.RequireFiles.Meta(), &errs)
 
 		for j, imp := range layer.ForbidImports.Imports {
 			if strings.TrimSpace(imp) == "" {
@@ -216,6 +368,25 @@ func (c *Config) Validate() error {
 				errs = append(errs, fmt.Sprintf("%s: require_files[%d] %q is not a valid glob pattern: %v", label, j, pattern, err))
 			}
 		}
+	}
+
+	seenGuards := make(map[string]int, len(c.Guards))
+	for i, guard := range c.Guards {
+		name := strings.TrimSpace(guard.Name)
+		label := fmt.Sprintf("guards[%d]", i)
+		if name != "" {
+			label = fmt.Sprintf("guards[%d] (%q)", i, name)
+		}
+
+		if name == "" {
+			errs = append(errs, fmt.Sprintf("%s: name is required", label))
+		} else if prev, exists := seenGuards[name]; exists {
+			errs = append(errs, fmt.Sprintf("%s: duplicate guard name %q (first defined at guards[%d])", label, name, prev))
+		} else {
+			seenGuards[name] = i
+		}
+
+		validateRuleMeta(label, guard.Meta(), &errs)
 	}
 
 	if len(errs) > 0 {
