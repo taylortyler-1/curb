@@ -29,6 +29,23 @@ layers:
     fix_hint: "Keep transport and database details out of internal/domain. Move them to internal/handlers or internal/store."
 `
 
+const claudeStopHookScript = `#!/usr/bin/env bash
+set -euo pipefail
+
+# Skip on Stop hook retries or when curb.yaml is absent.
+input="$(cat)"
+if grep -q '"stop_hook_active":[[:space:]]*true' <<< "$input" || [ ! -f curb.yaml ]; then
+  printf '{}\n'
+  exit 0
+fi
+
+if command -v curb >/dev/null 2>&1; then
+  curb check --changed --config curb.yaml --format claude-stop
+else
+  go tool curb check --changed --config curb.yaml --format claude-stop
+fi
+`
+
 const stopHookScriptTemplate = `#!/usr/bin/env bash
 set -euo pipefail
 
@@ -134,7 +151,9 @@ func HookScript(platform string) (string, error) {
 		return "", err
 	}
 	switch p {
-	case "claude-code", "gemini", "codex":
+	case "claude-code":
+		return claudeStopHookScript, nil
+	case "gemini", "codex":
 		return stopHookScriptTemplate, nil
 	case "cursor":
 		return cursorHookScript, nil
@@ -159,6 +178,7 @@ func SetupSnippet(platform, scriptPath string) (string, error) {
 	case "claude-code":
 		return fmt.Sprintf(`
 Next step: wire the Stop hook into your agent config.
+The script emits Claude Code Stop hook JSON directly via --format claude-stop (no jq or python3 required).
 
 Claude Code (.claude/settings.json):
 {

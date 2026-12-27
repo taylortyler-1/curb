@@ -81,7 +81,7 @@ Finish by running `curb validate` and `curb check` and showing me any violations
 Sets up curb in a repository in one step:
 
 - Creates a starter `curb.yaml` if one does not already exist.
-- Creates an executable Stop hook script at `scripts/curb-stop-hook.sh` (preferring `curb` on `PATH` and falling back to `go tool curb`) if one does not already exist.
+- Creates an executable Stop hook script at `scripts/curb-stop-hook.sh` (preferring `curb` on `PATH` and falling back to `go tool curb`, with no `jq` or `python3` dependency) if one does not already exist. For `claude-code`, the script invokes `curb check --changed --config curb.yaml --format claude-stop`.
 - Prints a copy-pasteable JSON snippet showing how to wire the hook into Claude Code (`.claude/settings.json`).
 
 Existing files are left alone unless you pass `--force`.
@@ -89,7 +89,7 @@ Existing files are left alone unless you pass `--force`.
 Flags:
 
 - `--config` — Path for the starter config file (default: `curb.yaml`)
-- `--platform` / `--agent` — Target coding agent or platform (`claude-code`, `cursor`, `gemini`, `codex`, `pre-commit`, `ci`; default: `claude-code`). Tailors both the generated hook script (exit code and stdin payload handling) and the printed setup snippet.
+- `--platform` / `--agent` — Target coding agent or platform (`claude-code`, `cursor`, `gemini`, `codex`, `pre-commit`, `ci`; default: `claude-code`). Tailors both the generated hook script (output format, exit code, and stdin payload handling) and the printed setup snippet.
 - `--script` — Path for the hook script (default: `scripts/curb-stop-hook.sh`, `.git/hooks/pre-commit` for `pre-commit`, or none for `ci`)
 - `--force` — Overwrite existing files if they already exist (default: `false`)
 
@@ -99,19 +99,20 @@ Reads your `curb.yaml` and runs all configured rules across your layers. `check`
 
 What to expect:
 
-- **No violations:** prints nothing and exits with code `0`.
-- **Violations found:** prints each violation (and its `Fix:` hint, if set) to `stderr` and exits with the `--exit-code` value.
+- **No violations:** exits with code `0`. `--format text` prints nothing; JSON, SARIF, and hook formats print valid empty output (`violations: []`, `results: []`, or `{}`) to `stdout`.
+- **Violations found:** `--format text` prints each violation (and its `Fix:` hint, if set) to `stderr` and exits with `--exit-code` (default `1`). `--format json` and `--format sarif` write structured output to `stdout` and exit with `--exit-code` (default `1`). `--format antigravity-stop` and `--format claude-stop` write hook decision JSON to `stdout` and exit `0` unless `--exit-code` is explicitly passed.
 - **Config or rule error:** prints the error to `stderr` and exits with code `1`.
 
 Flags:
 
 - `--config` — Path to the configuration file (default: `curb.yaml`)
-- `--exit-code` — Exit code to return when violations are found (default: `1`; use `2` for Claude Code hooks)
+- `--format` — Output format: `text` (default), `json`, `sarif` (SARIF 2.1.0 for GitHub Code Scanning), `antigravity-stop` (`{}` or `{"decision":"continue","reason":"..."}`), or `claude-stop` (`{}` or `{"decision":"block","reason":"..."}`). All JSON formats escape strings inside `curb` without `jq` or `python3`.
+- `--exit-code` — Exit code to return when violations are found (default: `1`; defaults to `0` for `antigravity-stop` and `claude-stop`; use `2` for exit-code-based hooks)
 - `--files` — Comma-separated list of file paths to check instead of walking the entire repository
 - `--staged` — Check only staged files (`git diff --cached`)
 - `--changed` — Check changed files (staged, unstaged against `HEAD`, and untracked)
 
-When `--files`, `--staged`, or `--changed` is passed, `curb` checks only the matching files (and for `require_files`, only the package directories containing them). If no files match, it exits `0` without walking the repo. If multiple filter flags are combined, their file lists are unioned.
+When `--files`, `--staged`, or `--changed` is passed, `curb` checks only the matching files (and for `require_files`, only the package directories containing them). If no files match, it exits `0` without walking the repo (still emitting empty valid JSON for structured/hook formats). If multiple filter flags are combined, their file lists are unioned.
 
 ### `curb validate`
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -81,10 +82,13 @@ func TestRunCheck(t *testing.T) {
 		}
 		t.Chdir(repoDir)
 
-		var stderr bytes.Buffer
-		code := runCheck([]string{"--config", "curb.yaml"}, &stderr)
+		var stdout, stderr bytes.Buffer
+		code := runCheck([]string{"--config", "curb.yaml"}, &stdout, &stderr)
 		if code != 0 {
 			t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, stderr.String())
+		}
+		if stdout.Len() != 0 {
+			t.Fatalf("expected empty stdout, got %q", stdout.String())
 		}
 		if stderr.Len() != 0 {
 			t.Fatalf("expected empty stderr, got %q", stderr.String())
@@ -98,10 +102,13 @@ func TestRunCheck(t *testing.T) {
 		}
 		t.Chdir(repoDir)
 
-		var stderr bytes.Buffer
-		code := runCheck([]string{"--config", "curb.yaml", "--exit-code", "2"}, &stderr)
+		var stdout, stderr bytes.Buffer
+		code := runCheck([]string{"--config", "curb.yaml", "--exit-code", "2"}, &stdout, &stderr)
 		if code != 2 {
 			t.Fatalf("exit code = %d, want 2", code)
+		}
+		if stdout.Len() != 0 {
+			t.Fatalf("expected empty stdout, got %q", stdout.String())
 		}
 		out := stderr.String()
 		for _, want := range []string{
@@ -122,15 +129,123 @@ func TestRunCheck(t *testing.T) {
 	})
 
 	t.Run("invalid config returns exit code 1", func(t *testing.T) {
-		var stderr bytes.Buffer
+		var stdout, stderr bytes.Buffer
 		path := filepath.Join("testdata", "configs", "invalid_bad_version.yaml")
 
-		code := runCheck([]string{"--config", path}, &stderr)
+		code := runCheck([]string{"--config", path}, &stdout, &stderr)
 		if code != 1 {
 			t.Fatalf("exit code = %d, want 1", code)
 		}
 		if !strings.Contains(stderr.String(), "unsupported version 2") {
 			t.Fatalf("unexpected stderr: %q", stderr.String())
+		}
+	})
+}
+
+func TestRunCheckFormats(t *testing.T) {
+	t.Run("rejects unknown format with exit code 2", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		code := runCheck([]string{"--format", "xml"}, &stdout, &stderr)
+		if code != 2 {
+			t.Fatalf("exit code = %d, want 2", code)
+		}
+		if stdout.Len() != 0 {
+			t.Fatalf("expected empty stdout, got %q", stdout.String())
+		}
+		if !strings.Contains(stderr.String(), "unsupported format") {
+			t.Fatalf("unexpected stderr: %q", stderr.String())
+		}
+	})
+
+	t.Run("valid repo emits valid empty output for all formats", func(t *testing.T) {
+		repoDir, err := filepath.Abs(filepath.Join("testdata", "repos", "valid"))
+		if err != nil {
+			t.Fatalf("abs path: %v", err)
+		}
+		t.Chdir(repoDir)
+
+		for _, format := range supportedFormats {
+			t.Run(format, func(t *testing.T) {
+				var stdout, stderr bytes.Buffer
+				code := runCheck([]string{"--config", "curb.yaml", "--format", format}, &stdout, &stderr)
+				if code != 0 {
+					t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, stderr.String())
+				}
+				if stderr.Len() != 0 {
+					t.Fatalf("expected empty stderr, got %q", stderr.String())
+				}
+				if format == formatText {
+					if stdout.Len() != 0 {
+						t.Fatalf("expected empty stdout for text, got %q", stdout.String())
+					}
+					return
+				}
+				if !json.Valid(stdout.Bytes()) {
+					t.Fatalf("%s emitted invalid JSON: %q", format, stdout.String())
+				}
+			})
+		}
+	})
+
+	t.Run("empty --files emits valid empty JSON for structured and hook formats", func(t *testing.T) {
+		repoDir, err := filepath.Abs(filepath.Join("testdata", "repos", "violations"))
+		if err != nil {
+			t.Fatalf("abs path: %v", err)
+		}
+		t.Chdir(repoDir)
+
+		for _, format := range []string{formatJSON, formatSARIF, formatAntigravityStop, formatClaudeStop} {
+			var stdout, stderr bytes.Buffer
+			code := runCheck([]string{"--config", "curb.yaml", "--files", "", "--format", format}, &stdout, &stderr)
+			if code != 0 {
+				t.Fatalf("%s: exit code = %d, want 0", format, code)
+			}
+			if !json.Valid(stdout.Bytes()) {
+				t.Fatalf("%s: expected valid JSON, got %q", format, stdout.String())
+			}
+		}
+	})
+
+	t.Run("violations repo exit codes and streams by format", func(t *testing.T) {
+		repoDir, err := filepath.Abs(filepath.Join("testdata", "repos", "violations"))
+		if err != nil {
+			t.Fatalf("abs path: %v", err)
+		}
+		t.Chdir(repoDir)
+
+		cases := []struct {
+			args     []string
+			wantCode int
+			wantSub  string
+			toStderr bool
+		}{
+			{args: []string{"--format", "text"}, wantCode: 1, wantSub: `forbidden import "database/sql"`, toStderr: true},
+			{args: []string{"--format", "json"}, wantCode: 1, wantSub: `"rule": "forbid_imports"`},
+			{args: []string{"--format", "sarif"}, wantCode: 1, wantSub: `"version": "2.1.0"`},
+			{args: []string{"--format", "antigravity-stop"}, wantCode: 0, wantSub: `"decision":"continue"`},
+			{args: []string{"--format", "claude-stop"}, wantCode: 0, wantSub: `"decision":"block"`},
+			{args: []string{"--format", "antigravity-stop", "--exit-code", "2"}, wantCode: 2, wantSub: `"decision":"continue"`},
+			{args: []string{"--format", "claude-stop", "--exit-code", "2"}, wantCode: 2, wantSub: `"decision":"block"`},
+		}
+
+		for _, tc := range cases {
+			var stdout, stderr bytes.Buffer
+			code := runCheck(tc.args, &stdout, &stderr)
+			if code != tc.wantCode {
+				t.Errorf("runCheck(%v): exit code = %d, want %d (stderr: %q)", tc.args, code, tc.wantCode, stderr.String())
+			}
+			if tc.toStderr {
+				if stdout.Len() != 0 || !strings.Contains(stderr.String(), tc.wantSub) {
+					t.Errorf("runCheck(%v): stdout=%q stderr=%q, want stderr containing %q", tc.args, stdout.String(), stderr.String(), tc.wantSub)
+				}
+				continue
+			}
+			if stderr.Len() != 0 || !strings.Contains(stdout.String(), tc.wantSub) {
+				t.Errorf("runCheck(%v): stdout=%q stderr=%q, want stdout containing %q", tc.args, stdout.String(), stderr.String(), tc.wantSub)
+			}
+			if !json.Valid(stdout.Bytes()) {
+				t.Errorf("runCheck(%v): stdout is not valid JSON: %q", tc.args, stdout.String())
+			}
 		}
 	})
 }
@@ -143,24 +258,24 @@ func TestRunCheckFilesFlag(t *testing.T) {
 	t.Chdir(repoDir)
 
 	t.Run("clean file passes even when other files violate rules", func(t *testing.T) {
-		var stderr bytes.Buffer
-		code := runCheck([]string{"--config", "curb.yaml", "--files", "internal/handlers/handler.go"}, &stderr)
+		var stdout, stderr bytes.Buffer
+		code := runCheck([]string{"--config", "curb.yaml", "--files", "internal/handlers/handler.go"}, &stdout, &stderr)
 		if code != 0 {
 			t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, stderr.String())
 		}
 	})
 
 	t.Run("explicit empty --files exits 0 without walking repo", func(t *testing.T) {
-		var stderr bytes.Buffer
-		code := runCheck([]string{"--config", "curb.yaml", "--files", ""}, &stderr)
+		var stdout, stderr bytes.Buffer
+		code := runCheck([]string{"--config", "curb.yaml", "--files", ""}, &stdout, &stderr)
 		if code != 0 {
 			t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, stderr.String())
 		}
 	})
 
 	t.Run("comma-separated --files checks only specified files", func(t *testing.T) {
-		var stderr bytes.Buffer
-		code := runCheck([]string{"--config", "curb.yaml", "--files", "internal/handlers/handler.go, internal/domain/user.go"}, &stderr)
+		var stdout, stderr bytes.Buffer
+		code := runCheck([]string{"--config", "curb.yaml", "--files", "internal/handlers/handler.go, internal/domain/user.go"}, &stdout, &stderr)
 		if code != 1 {
 			t.Fatalf("exit code = %d, want 1", code)
 		}
@@ -222,13 +337,14 @@ layers:
 	writeFile(t, filepath.Join(dir, "internal/domain/staged_bad.go"), "package domain\n\nimport \"database/sql\"\n")
 	runGit(t, dir, "add", "curb.yaml", "internal/domain/clean.go", "internal/domain/staged_bad.go")
 
-	var stderr bytes.Buffer
-	if code := runCheck([]string{"--staged"}, &stderr); code != 1 || !strings.Contains(stderr.String(), "staged_bad.go") {
+	var stdout, stderr bytes.Buffer
+	if code := runCheck([]string{"--staged"}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "staged_bad.go") {
 		t.Fatalf("--staged (no HEAD): code=%d stderr=%q", code, stderr.String())
 	}
 
+	stdout.Reset()
 	stderr.Reset()
-	if code := runCheck([]string{"--changed"}, &stderr); code != 1 || !strings.Contains(stderr.String(), "staged_bad.go") {
+	if code := runCheck([]string{"--changed"}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "staged_bad.go") {
 		t.Fatalf("--changed (no HEAD): code=%d stderr=%q", code, stderr.String())
 	}
 
@@ -236,23 +352,27 @@ layers:
 	runGit(t, dir, "commit", "-m", "initial")
 
 	// Clean working tree: both flags exit 0.
+	stdout.Reset()
 	stderr.Reset()
-	if code := runCheck([]string{"--staged"}, &stderr); code != 0 {
+	if code := runCheck([]string{"--staged"}, &stdout, &stderr); code != 0 {
 		t.Fatalf("--staged clean: code=%d stderr=%q", code, stderr.String())
 	}
+	stdout.Reset()
 	stderr.Reset()
-	if code := runCheck([]string{"--changed"}, &stderr); code != 0 {
+	if code := runCheck([]string{"--changed"}, &stdout, &stderr); code != 0 {
 		t.Fatalf("--changed clean: code=%d stderr=%q", code, stderr.String())
 	}
 
 	// Untracked violating file: --staged ignores it, --changed catches it.
 	writeFile(t, filepath.Join(dir, "internal/domain/untracked_bad.go"), "package domain\n\nimport \"database/sql\"\n")
+	stdout.Reset()
 	stderr.Reset()
-	if code := runCheck([]string{"--staged"}, &stderr); code != 0 {
+	if code := runCheck([]string{"--staged"}, &stdout, &stderr); code != 0 {
 		t.Fatalf("--staged should ignore untracked file: code=%d stderr=%q", code, stderr.String())
 	}
+	stdout.Reset()
 	stderr.Reset()
-	if code := runCheck([]string{"--changed"}, &stderr); code != 1 || !strings.Contains(stderr.String(), "untracked_bad.go") {
+	if code := runCheck([]string{"--changed"}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "untracked_bad.go") {
 		t.Fatalf("--changed should catch untracked file: code=%d stderr=%q", code, stderr.String())
 	}
 
@@ -261,8 +381,9 @@ layers:
 	runGit(t, dir, "add", "internal/domain/clean.go")
 	runGit(t, dir, "rm", "internal/domain/staged_bad.go")
 
+	stdout.Reset()
 	stderr.Reset()
-	if code := runCheck([]string{"--staged"}, &stderr); code != 0 {
+	if code := runCheck([]string{"--staged"}, &stdout, &stderr); code != 0 {
 		t.Fatalf("--staged clean+delete: code=%d stderr=%q", code, stderr.String())
 	}
 }

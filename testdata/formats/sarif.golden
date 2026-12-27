@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "curb",
+          "version": "0.1.4-test",
+          "informationUri": "https://github.com/taylortyler-1/curb",
+          "rules": [
+            {
+              "id": "allow_imports",
+              "shortDescription": {
+                "text": "Requires imports to match the configured allowlist"
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              }
+            },
+            {
+              "id": "forbid_imports",
+              "shortDescription": {
+                "text": "Disallows imports matching forbidden package patterns"
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              }
+            },
+            {
+              "id": "require_files",
+              "shortDescription": {
+                "text": "Requires Go package directories to contain matching files"
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              }
+            }
+          ]
+        }
+      },
+      "results": [
+        {
+          "ruleId": "forbid_imports",
+          "level": "error",
+          "message": {
+            "text": "[domain] forbidden import \"database/sql\"\nFix: Move DB code out of \"domain\" (use store\\repo) — never pass <raw> & \"untrusted\"\nlines\t→ see docs."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "internal/domain/user.go",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "startLine": 5,
+                  "startColumn": 2
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "allow_imports",
+          "level": "error",
+          "message": {
+            "text": "[domain] import \"github.com/example/app/internal/store\" is not in allow_imports"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "internal/domain/user.go",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "startLine": 6,
+                  "startColumn": 2
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "require_files",
+          "level": "error",
+          "message": {
+            "text": "[features] missing required file \"*_test.go\"\nFix: Add unit tests for every package."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "internal/features/billing",
+                  "uriBaseId": "%SRCROOT%"
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

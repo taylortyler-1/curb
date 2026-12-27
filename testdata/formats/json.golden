@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "violations": [
+    {
+      "file": "internal/domain/user.go",
+      "line": 5,
+      "col": 2,
+      "layer": "domain",
+      "rule": "forbid_imports",
+      "import": "database/sql",
+      "message": "[domain] forbidden import \"database/sql\"",
+      "fix_hint": "Move DB code out of \"domain\" (use store\\repo) — never pass <raw> & \"untrusted\"\nlines\t→ see docs."
+    },
+    {
+      "file": "internal/domain/user.go",
+      "line": 6,
+      "col": 2,
+      "layer": "domain",
+      "rule": "allow_imports",
+      "import": "github.com/example/app/internal/store",
+      "message": "[domain] import \"github.com/example/app/internal/store\" is not in allow_imports"
+    },
+    {
+      "file": "internal/features/billing",
+      "layer": "features",
+      "rule": "require_files",
+      "missing_file": "*_test.go",
+      "message": "[features] missing required file \"*_test.go\"",
+      "fix_hint": "Add unit tests for every package."
+    }
+  ]
+}

@@ -10,7 +10,7 @@ At runtime, `curb check` follows a linear, stateless pipeline:
 2. **Config loading & validation (`internal/config`)**: Parses `curb.yaml` with strict YAML v4 decoding (`yaml.WithKnownFields()`) and collects all schema validation errors up front.
 3. **Optional change filtering (`internal/git`)**: When `--staged`, `--changed`, or `--files` is supplied, computes the union of touched paths (relative to the working directory, excluding deletions) so hooks avoid walking untouched files.
 4. **Rule evaluation (`internal/rules`)**: Evaluates `forbid_imports` and `allow_imports` via `go/parser` in `parser.ImportsOnly` mode (skipping `*_test.go`, `testdata`, `vendor`, `.*`, and `_*` directories) and `require_files` via plain directory listings (zero AST parsing).
-5. **Reporting & exit (`main.go`)**: Emits deterministic violations (and optional `Fix:` hints) to `stderr` and exits with `0` (clean), `--exit-code` (violations found), `1` (config/runtime error), or `2` (CLI usage error).
+5. **Reporting & exit (`main.go`, `format.go`)**: Emits deterministic violations in the requested `--format` (`text` to `stderr`, or `json`, `sarif`, `antigravity-stop`, `claude-stop` to `stdout`) and exits with `0` (clean, or hook JSON formats by default), `--exit-code` (violations found), `1` (config/runtime error), or `2` (CLI usage error).
 
 Separately, `curb init` uses `internal/scaffold` to write a starter `curb.yaml`, generate a platform-specific hook script, and print the matching setup snippet to `stdout`.
 
@@ -49,7 +49,7 @@ flowchart TD
 
 | Command | Description | Flags (defaults) |
 | --- | --- | --- |
-| `curb check` *(default)* | Run all configured rules in `curb.yaml` | `--config` (`curb.yaml`), `--exit-code` (`1`), `--files` (`""`), `--staged` (`false`), `--changed` (`false`) |
+| `curb check` *(default)* | Run all configured rules in `curb.yaml` | `--config` (`curb.yaml`), `--format` (`text`; valid: `text`, `json`, `sarif`, `antigravity-stop`, `claude-stop`), `--exit-code` (`1`; defaults to `0` for hook JSON formats), `--files` (`""`), `--staged` (`false`), `--changed` (`false`) |
 | `curb init` | Scaffold `curb.yaml`, platform hook script, and setup snippet | `--config` (`curb.yaml`), `--platform` / `--agent` (`claude-code`; valid: `claude-code`, `cursor`, `gemini`, `codex`, `pre-commit`, `ci`), `--script` (platform default), `--force` (`false`) |
 | `curb validate` | Parse and validate `curb.yaml` without running repo checks | `--config` (`curb.yaml`) |
 | `curb version` | Print version, commit, and build timestamp (`--version`, `-version`) | *(none)* |
@@ -87,10 +87,10 @@ Rule semantics:
 
 | Exit Code | Meaning | Stream |
 | --- | --- | --- |
-| `0` | Success (no violations, valid config, help, version, or empty filtered file set) | `stdout` (silent on clean `curb check`) |
-| `1` | Default `curb check` violations found, or config/git/I/O runtime error | `stderr` |
-| `2` | Unknown command, invalid flags, unexpected positional args, or `curb check --exit-code 2` violations (for agent Stop hooks) | `stderr` |
-| `<N>` | Custom `--exit-code <N>` returned by `curb check` when violations are found | `stderr` |
+| `0` | Success (no violations, valid config, help, version, empty filtered file set, or violations emitted via `--format antigravity-stop` / `claude-stop` without explicit `--exit-code`) | `stdout` (silent on clean `curb check --format text`; valid empty JSON/SARIF/`{}` for structured/hook formats) |
+| `1` | Default `curb check` violations found (`text`, `json`, `sarif`), or config/git/I/O runtime error | `stderr` (`text` violations & errors) / `stdout` (`json`, `sarif`) |
+| `2` | Unknown command, invalid flags (including unknown `--format`), unexpected positional args, or `curb check --exit-code 2` violations (for exit-code-based agent hooks) | `stderr` (errors & `text`) / `stdout` (JSON/SARIF/hook formats) |
+| `<N>` | Custom `--exit-code <N>` returned by `curb check` when violations are found | `stderr` (`text`) / `stdout` (`json`, `sarif`, `antigravity-stop`, `claude-stop`) |
 
 ## Explicit Non-Goals
 
