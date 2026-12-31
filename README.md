@@ -33,7 +33,7 @@ Stop hook: ./scripts/curb-stop-hook.sh (exit code 0)
 ### Homebrew (macOS & Linux)
 
 ```sh
-brew install --cask taylortyler-1/tap/curb
+brew install taylortyler-1/tap/curb
 ```
 
 ### Prebuilt GitHub Release Binaries

@@ -54,4 +54,5 @@ Run the standard `Makefile` targets before opening or merging a PR:
 Pushing a SemVer tag (`vX.Y.Z`) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml):
 
 1. Runs `go test -race ./...`, `go run . validate`, and `go run . check`.
-2. Runs GoReleaser ([`.goreleaser.yaml`](.goreleaser.yaml)) to cross-compile `CGO_ENABLED=0` binaries for `darwin`, `linux`, and `windows` (`amd64` and `arm64`), package `.tar.gz`/`.zip` archives, generate SHA-256 `checksums.txt`, publish the GitHub Release, and update the Homebrew cask in `taylortyler-1/homebrew-tap`.
+2. Runs GoReleaser ([`.goreleaser.yaml`](.goreleaser.yaml)) to cross-compile `CGO_ENABLED=0` binaries for `darwin`, `linux`, and `windows` (`amd64` and `arm64`), package `.tar.gz`/`.zip` archives, generate SHA-256 `checksums.txt`, and publish the GitHub Release.
+3. Triggers the `bump-formula.yml` workflow in `taylortyler-1/homebrew-tap` to update the Homebrew formula (`Formula/curb.rb`) for the new tag.
