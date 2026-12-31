@@ -38,4 +38,13 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+
+      - name: Bump Homebrew Formula
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          gh workflow run bump-formula.yml \
+            -R taylortyler-1/homebrew-tap \
+            -f repo=curb \
+            -f formula=curb \
+            -f tag="${{ github.ref_name }}"
