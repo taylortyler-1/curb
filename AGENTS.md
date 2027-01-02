@@ -22,10 +22,11 @@
 `curb` enforces its own package boundaries via [`curb.yaml`](curb.yaml) (see [ARCHITECTURE.md](ARCHITECTURE.md) for the full dependency diagram and schema details):
 
 - **`.` (`main`)** — CLI entrypoint, flag parsing, subcommand dispatch (`check`, `init`, `validate`, `version`), and output formatting. Orchestrates `internal/*`.
-- **`internal/config`** — YAML parsing (`go.yaml.in/yaml/v4`) and strict schema validation. Leaf package: only stdlib (`fmt`, `os`, `path/filepath`, `strings`) + `go.yaml.in/yaml/v4`; forbids `internal/rules`, `internal/scaffold`, and `os/exec`.
-- **`internal/rules`** — Architecture rule evaluation (`forbid_imports`, `allow_imports`, `require_files`). May import `internal/config` and approved stdlib (`go/parser`, `go/ast`, `go/token`, etc.); forbids `internal/scaffold` and `os/exec`.
-- **`internal/scaffold`** — Starter `curb.yaml`, platform-specific hook scripts, and setup snippets for `curb init`. Leaf package: stdlib only (`errors`, `fmt`, `os`, `path/filepath`, `strings`); forbids `internal/config`, `internal/rules`, and `os/exec`.
-- **`internal/git`** — Thin wrapper shelling out to `git` for `--staged` and `--changed` file lists. Leaf package: stdlib only (`fmt`, `os/exec`, `strings`); forbids `internal/config`, `internal/rules`, and `internal/scaffold`.
+- **`internal/config`** — YAML parsing (`go.yaml.in/yaml/v4`) and strict schema validation. Leaf package: only stdlib (`fmt`, `os`, `path`, `path/filepath`, `strings`) + `go.yaml.in/yaml/v4`; forbids `internal/lang`, `internal/rules`, `internal/scaffold`, and `os/exec`.
+- **`internal/lang` & `internal/lang/golang`** — Pluggable language `Analyzer` interface, optional capability interfaces (`ModuleAnalyzer`, `CallAnalyzer`, `InitAnalyzer`, `StructTagAnalyzer`), and the stdlib Go implementation (`go/parser`, `go/ast`, `go.mod` parsing). Independent of `internal/config`, `internal/git`, `internal/rules`, `internal/scaffold`, and `os/exec`.
+- **`internal/rules`** — Language-agnostic architecture rule evaluation (`forbid_imports`, `allow_imports`, `allow_internal_imports`, `require_files`). May import `internal/config`, `internal/lang/...`, and approved stdlib; forbids `internal/scaffold` and `os/exec`.
+- **`internal/scaffold`** — Starter `curb.yaml`, platform-specific hook scripts, and setup snippets for `curb init`. Leaf package: stdlib only (`errors`, `fmt`, `os`, `path/filepath`, `slices`, `strings`); forbids `internal/config`, `internal/lang`, `internal/rules`, and `os/exec`.
+- **`internal/git`** — Thin wrapper shelling out to `git` for `--staged` and `--changed` file lists. Leaf package: stdlib only (`fmt`, `os/exec`, `strings`); forbids `internal/config`, `internal/lang`, `internal/rules`, and `internal/scaffold`.
 - **Tests required everywhere:** Every package directory (`.` and each `internal/*` package) must contain `*_test.go` unit tests.
 
 ## Non-Negotiable Invariants

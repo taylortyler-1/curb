@@ -3,23 +3,24 @@ package rules
 import (
 	"errors"
 	"fmt"
-	"go/parser"
-	"go/token"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/taylortyler-1/curb/internal/config"
+	"github.com/taylortyler-1/curb/internal/lang"
+	"github.com/taylortyler-1/curb/internal/lang/golang"
 )
 
 const (
-	RuleForbidImports = "forbid_imports"
-	RuleAllowImports  = "allow_imports"
-	RuleRequireFiles  = "require_files"
+	RuleForbidImports        = "forbid_imports"
+	RuleAllowImports         = "allow_imports"
+	RuleAllowInternalImports = "allow_internal_imports"
+	RuleRequireFiles         = "require_files"
 )
 
 // Violation is the uniform, self-describing finding record emitted by all
@@ -56,6 +57,11 @@ type FileChange struct {
 
 // Options configures a single rules.Run evaluation pass.
 type Options struct {
+	// RepoRoot is the repository root used to initialize the default language
+	// analyzer (for example, to read go.mod once). Defaults to "." when empty.
+	RepoRoot string
+	// Analyzer overrides the default language analyzer when non-nil.
+	Analyzer lang.Analyzer
 	// FilterFiles limits rule evaluation to Files and non-deleted Changes
 	// instead of walking entire layer directories. Filtering is also active
 	// whenever Files or Changes is non-empty.
@@ -87,11 +93,22 @@ func (o Options) effectiveFiles() []string {
 	return files
 }
 
+func resolveAnalyzer(opts Options) (lang.Analyzer, error) {
+	if opts.Analyzer != nil {
+		return opts.Analyzer, nil
+	}
+	return golang.New(opts.RepoRoot)
+}
+
 // Run evaluates all configured rules in a single pass, parsing each touched
-// Go source file at most once for AST/import rules and keeping directory-based
+// source file at most once for AST/import rules and keeping directory-based
 // file rules decoupled from language parsing.
 func Run(cfg *config.Config, opts Options) ([]Violation, error) {
-	return runWithCache(cfg, opts, newImportCache())
+	analyzer, err := resolveAnalyzer(opts)
+	if err != nil {
+		return nil, err
+	}
+	return runWithCache(cfg, opts, newImportCache(analyzer))
 }
 
 func runWithCache(cfg *config.Config, opts Options, cache *importCache) ([]Violation, error) {
@@ -111,12 +128,12 @@ func runWithCache(cfg *config.Config, opts Options, cache *importCache) ([]Viola
 		}
 	}
 
-	importViolations, err := runImportRules(cfg, filter, cache, true, true)
+	importViolations, err := runImportRules(cfg, filter, cache, true, true, true)
 	if err != nil {
 		return nil, err
 	}
 
-	fileViolations, err := checkRequireFiles(cfg, filter)
+	fileViolations, err := checkRequireFiles(cfg, filter, cache.analyzer)
 	if err != nil {
 		return nil, err
 	}
@@ -124,54 +141,34 @@ func runWithCache(cfg *config.Config, opts Options, cache *importCache) ([]Viola
 	return slices.Concat(importViolations, fileViolations), nil
 }
 
-type parsedImport struct {
-	path string
-	line int
-	col  int
-}
-
 type parsedFile struct {
 	path    string
-	imports []parsedImport
+	imports []lang.Import
 }
 
 type importCache struct {
-	fset       *token.FileSet
+	analyzer   lang.Analyzer
 	files      map[string]*parsedFile
 	parseCount int
 }
 
-func newImportCache() *importCache {
+func newImportCache(analyzer lang.Analyzer) *importCache {
 	return &importCache{
-		fset:  token.NewFileSet(),
-		files: make(map[string]*parsedFile),
+		analyzer: analyzer,
+		files:    make(map[string]*parsedFile),
 	}
 }
 
-func (c *importCache) parse(path string) (*parsedFile, error) {
-	clean := filepath.Clean(path)
+func (c *importCache) parse(filePath string) (*parsedFile, error) {
+	clean := filepath.Clean(filePath)
 	if pf, ok := c.files[clean]; ok {
 		return pf, nil
 	}
 
 	c.parseCount++
-	file, err := parser.ParseFile(c.fset, clean, nil, parser.ImportsOnly)
+	imports, err := c.analyzer.ParseImports(clean)
 	if err != nil {
-		return nil, fmt.Errorf("parsing %s: %w", clean, err)
-	}
-
-	imports := make([]parsedImport, 0, len(file.Imports))
-	for _, imp := range file.Imports {
-		impPath, err := strconv.Unquote(imp.Path.Value)
-		if err != nil {
-			continue
-		}
-		pos := c.fset.Position(imp.Pos())
-		imports = append(imports, parsedImport{
-			path: impPath,
-			line: pos.Line,
-			col:  pos.Column,
-		})
+		return nil, err
 	}
 
 	pf := &parsedFile{
@@ -183,75 +180,139 @@ func (c *importCache) parse(path string) (*parsedFile, error) {
 }
 
 func CheckForbidImports(cfg *config.Config) ([]Violation, error) {
-	return runImportRules(cfg, nil, newImportCache(), true, false)
+	analyzer, err := resolveAnalyzer(Options{})
+	if err != nil {
+		return nil, err
+	}
+	return runImportRules(cfg, nil, newImportCache(analyzer), true, false, false)
 }
 
 // CheckForbidImportsForFiles behaves like CheckForbidImports, but only inspects
 // the specified file paths instead of walking each layer directory.
 func CheckForbidImportsForFiles(cfg *config.Config, files []string) ([]Violation, error) {
-	return runImportRules(cfg, newFileFilter(files), newImportCache(), true, false)
+	analyzer, err := resolveAnalyzer(Options{})
+	if err != nil {
+		return nil, err
+	}
+	return runImportRules(cfg, newFileFilter(files), newImportCache(analyzer), true, false, false)
 }
 
-// CheckAllowImports checks that every non-test Go file under each layer with
-// an active allow_imports rule only imports packages matching the allowlist.
-// Entries match exact import paths unless suffixed with "/...", which matches
-// the package and all of its subpackages.
+// CheckAllowImports checks that every source file under each layer with an
+// active allow_imports rule only imports packages matching the allowlist.
+// Entries support exact paths, module-relative paths (from go.mod), "/*"
+// subpackage wildcards, "/..." subtrees, and path.Match globs.
 func CheckAllowImports(cfg *config.Config) ([]Violation, error) {
-	return runImportRules(cfg, nil, newImportCache(), false, true)
+	analyzer, err := resolveAnalyzer(Options{})
+	if err != nil {
+		return nil, err
+	}
+	return runImportRules(cfg, nil, newImportCache(analyzer), false, true, false)
 }
 
 // CheckAllowImportsForFiles behaves like CheckAllowImports, but only inspects
 // the specified file paths instead of walking each layer directory.
 func CheckAllowImportsForFiles(cfg *config.Config, files []string) ([]Violation, error) {
-	return runImportRules(cfg, newFileFilter(files), newImportCache(), false, true)
+	analyzer, err := resolveAnalyzer(Options{})
+	if err != nil {
+		return nil, err
+	}
+	return runImportRules(cfg, newFileFilter(files), newImportCache(analyzer), false, true, false)
 }
 
-func runImportRules(cfg *config.Config, filter *fileFilter, cache *importCache, checkForbid, checkAllow bool) ([]Violation, error) {
+// CheckAllowInternalImports checks that module-internal imports under each
+// layer with an active allow_internal_imports rule match the allowlist while
+// leaving standard library and third-party imports unaffected.
+func CheckAllowInternalImports(cfg *config.Config) ([]Violation, error) {
+	analyzer, err := resolveAnalyzer(Options{})
+	if err != nil {
+		return nil, err
+	}
+	return runImportRules(cfg, nil, newImportCache(analyzer), false, false, true)
+}
+
+// CheckAllowInternalImportsForFiles behaves like CheckAllowInternalImports, but
+// only inspects the specified file paths instead of walking each layer directory.
+func CheckAllowInternalImportsForFiles(cfg *config.Config, files []string) ([]Violation, error) {
+	analyzer, err := resolveAnalyzer(Options{})
+	if err != nil {
+		return nil, err
+	}
+	return runImportRules(cfg, newFileFilter(files), newImportCache(analyzer), false, false, true)
+}
+
+func runImportRules(
+	cfg *config.Config,
+	filter *fileFilter,
+	cache *importCache,
+	checkForbid, checkAllow, checkAllowInternal bool,
+) ([]Violation, error) {
 	var (
-		forbidViolations []Violation
-		allowViolations  []Violation
+		forbidViolations        []Violation
+		allowViolations         []Violation
+		allowInternalViolations []Violation
 	)
+
+	modulePath := lang.ModulePathOf(cache.analyzer)
 
 	for _, layer := range cfg.Layers {
 		forbidActive := checkForbid && len(layer.ForbidImports.Imports) > 0
 		allowActive := checkAllow && layer.AllowImports.IsActive()
-		if !forbidActive && !allowActive {
+		allowInternalActive := checkAllowInternal && layer.AllowInternalImports.IsActive()
+		if !forbidActive && !allowActive && !allowInternalActive {
 			continue
+		}
+		if allowInternalActive && modulePath == "" {
+			return nil, fmt.Errorf("layer %q: allow_internal_imports requires a module path (for example from go.mod) to resolve module-internal imports", layer.Name)
 		}
 
 		forbidMeta := layer.ForbidImports.Meta().WithDefaults(layer.Meta())
 		allowMeta := layer.AllowImports.Meta().WithDefaults(layer.Meta())
+		allowInternalMeta := layer.AllowInternalImports.Meta().WithDefaults(layer.Meta())
+		ignoreTests := cfg.ShouldIgnoreTests(layer)
 
-		err := walkLayerGoFiles(layer.Path, filter, func(path string) error {
-			pf, err := cache.parse(path)
+		err := walkLayerSourceFiles(layer.Path, filter, cache.analyzer, ignoreTests, func(filePath string) error {
+			pf, err := cache.parse(filePath)
 			if err != nil {
 				return err
 			}
 			for _, imp := range pf.imports {
-				if forbidActive && isForbidden(imp.path, layer.ForbidImports.Imports) {
+				if forbidActive && isForbidden(imp.Path, layer.ForbidImports.Imports, modulePath) {
 					forbidViolations = append(forbidViolations, Violation{
 						Scope:   layer.Name,
 						Rule:    RuleForbidImports,
-						Subject: imp.path,
-						Message: fmt.Sprintf("[%s] forbidden import %q", layer.Name, imp.path),
+						Subject: imp.Path,
+						Message: fmt.Sprintf("[%s] forbidden import %q", layer.Name, imp.Path),
 						File:    pf.path,
-						Line:    imp.line,
-						Col:     imp.col,
+						Line:    imp.Line,
+						Col:     imp.Col,
 						FixHint: forbidMeta.FixHint,
 						Example: forbidMeta.Example,
 					})
 				}
-				if allowActive && !isAllowed(imp.path, layer.AllowImports.Imports) {
+				if allowActive && !isAllowed(imp.Path, layer.AllowImports.Imports, modulePath) {
 					allowViolations = append(allowViolations, Violation{
 						Scope:   layer.Name,
 						Rule:    RuleAllowImports,
-						Subject: imp.path,
-						Message: fmt.Sprintf("[%s] import %q is not in allow_imports", layer.Name, imp.path),
+						Subject: imp.Path,
+						Message: fmt.Sprintf("[%s] import %q is not in allow_imports", layer.Name, imp.Path),
 						File:    pf.path,
-						Line:    imp.line,
-						Col:     imp.col,
+						Line:    imp.Line,
+						Col:     imp.Col,
 						FixHint: allowMeta.FixHint,
 						Example: allowMeta.Example,
+					})
+				}
+				if allowInternalActive && isInternalImport(imp.Path, modulePath) && !isAllowed(imp.Path, layer.AllowInternalImports.Imports, modulePath) {
+					allowInternalViolations = append(allowInternalViolations, Violation{
+						Scope:   layer.Name,
+						Rule:    RuleAllowInternalImports,
+						Subject: imp.Path,
+						Message: fmt.Sprintf("[%s] internal import %q is not in allow_internal_imports", layer.Name, imp.Path),
+						File:    pf.path,
+						Line:    imp.Line,
+						Col:     imp.Col,
+						FixHint: allowInternalMeta.FixHint,
+						Example: allowInternalMeta.Example,
 					})
 				}
 			}
@@ -262,7 +323,7 @@ func runImportRules(cfg *config.Config, filter *fileFilter, cache *importCache, 
 		}
 	}
 
-	return slices.Concat(forbidViolations, allowViolations), nil
+	return slices.Concat(forbidViolations, allowViolations, allowInternalViolations), nil
 }
 
 // fileFilter holds a deduplicated, sorted list of normalized file paths.
@@ -294,8 +355,8 @@ func newFileFilter(files []string) *fileFilter {
 	return &fileFilter{files: normalized}
 }
 
-func normalizeFilterPath(path, cwd string) string {
-	clean := filepath.Clean(filepath.FromSlash(path))
+func normalizeFilterPath(filePath, cwd string) string {
+	clean := filepath.Clean(filepath.FromSlash(filePath))
 	if filepath.IsAbs(clean) && cwd != "" {
 		if rel, err := filepath.Rel(cwd, clean); err == nil && isWithinRel(rel) {
 			return rel
@@ -304,8 +365,8 @@ func normalizeFilterPath(path, cwd string) string {
 	return clean
 }
 
-func relUnderDir(path, root string) (string, bool) {
-	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(path))
+func relUnderDir(filePath, root string) (string, bool) {
+	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(filePath))
 	if err != nil || !isWithinRel(rel) {
 		return "", false
 	}
@@ -316,14 +377,22 @@ func isWithinRel(rel string) bool {
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-func hasSkippedSegment(rel string) bool {
+func hasSkippedSegment(rel string, analyzer lang.Analyzer) bool {
 	if rel == "." || rel == "" {
 		return false
 	}
-	return slices.ContainsFunc(strings.Split(filepath.ToSlash(rel), "/"), shouldSkipDir)
+	return slices.ContainsFunc(strings.Split(filepath.ToSlash(rel), "/"), func(seg string) bool {
+		return lang.ShouldSkipDir(analyzer, seg)
+	})
 }
 
-func walkLayerGoFiles(root string, filter *fileFilter, fn func(path string) error) error {
+func walkLayerSourceFiles(
+	root string,
+	filter *fileFilter,
+	analyzer lang.Analyzer,
+	ignoreTests bool,
+	fn func(path string) error,
+) error {
 	root = filepath.Clean(root)
 	if _, err := os.Stat(root); errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -331,17 +400,20 @@ func walkLayerGoFiles(root string, filter *fileFilter, fn func(path string) erro
 		return err
 	}
 
-	visitFile := func(path string) error {
-		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+	visitFile := func(filePath string) error {
+		if !analyzer.IsSourceFile(filePath) {
 			return nil
 		}
-		return fn(path)
+		if ignoreTests && analyzer.IsTestFile(filePath) {
+			return nil
+		}
+		return fn(filePath)
 	}
 
 	if filter != nil {
 		for _, f := range filter.files {
 			rel, ok := relUnderDir(f, root)
-			if !ok || hasSkippedSegment(filepath.Dir(rel)) {
+			if !ok || hasSkippedSegment(filepath.Dir(rel), analyzer) {
 				continue
 			}
 			info, err := os.Stat(f)
@@ -361,65 +433,191 @@ func walkLayerGoFiles(root string, filter *fileFilter, fn func(path string) erro
 		return nil
 	}
 
-	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	return filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if d.IsDir() {
-			if path != root && shouldSkipDir(d.Name()) {
+			if p != root && lang.ShouldSkipDir(analyzer, d.Name()) {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		return visitFile(path)
+		return visitFile(p)
 	})
 }
 
-func isForbidden(impPath string, forbidden []string) bool {
-	return slices.ContainsFunc(forbidden, func(f string) bool {
-		f = strings.TrimSuffix(f, "/")
-		return impPath == f ||
-			strings.HasPrefix(impPath, f+"/") ||
-			strings.Contains(impPath, "/"+f+"/") ||
-			strings.HasSuffix(impPath, "/"+f)
-	})
+func isInternalImport(impPath, modulePath string) bool {
+	if modulePath == "" {
+		return false
+	}
+	return impPath == modulePath || strings.HasPrefix(impPath, modulePath+"/")
 }
 
-func isAllowed(impPath string, allowed []string) bool {
-	for _, a := range allowed {
-		a = strings.TrimSpace(a)
-		if a == "" {
-			continue
-		}
-		if base, ok := strings.CutSuffix(a, "/..."); ok {
-			base = strings.TrimSuffix(base, "/")
-			if base != "" && (impPath == base || strings.HasPrefix(impPath, base+"/")) {
+func expandImportPattern(raw, modulePath string) []string {
+	pat := strings.TrimSpace(raw)
+	if pat == "" {
+		return nil
+	}
+	if pat != "." {
+		pat = strings.TrimSuffix(pat, "/")
+	}
+	if pat == "" {
+		return nil
+	}
+	if modulePath == "" {
+		return []string{pat}
+	}
+
+	switch {
+	case pat == ".":
+		return []string{modulePath}
+	case pat == "./...":
+		return []string{modulePath + "/..."}
+	case pat == "./*":
+		return []string{modulePath + "/*"}
+	case strings.HasPrefix(pat, "./"):
+		return []string{modulePath + "/" + strings.TrimPrefix(pat, "./")}
+	}
+
+	if pat == modulePath || strings.HasPrefix(pat, modulePath+"/") || hasDomainPrefix(pat) {
+		return []string{pat}
+	}
+
+	return []string{pat, modulePath + "/" + pat}
+}
+
+func hasDomainPrefix(pat string) bool {
+	first, _, _ := strings.Cut(pat, "/")
+	return strings.Contains(first, ".")
+}
+
+func matchSubtreeWildcard(impPath, base string) bool {
+	if base == "" {
+		return false
+	}
+	if !strings.ContainsAny(base, "*?[") {
+		return strings.HasPrefix(impPath, base+"/")
+	}
+	for i := range len(impPath) {
+		if impPath[i] == '/' {
+			if ok, err := path.Match(base, impPath[:i]); err == nil && ok {
 				return true
 			}
-			continue
-		}
-		if impPath == strings.TrimSuffix(a, "/") {
-			return true
 		}
 	}
 	return false
 }
 
-// CheckRequireFiles checks that every Go package directory under each layer
+func matchSubtreeEllipsis(impPath, base string) bool {
+	if base == "" {
+		return false
+	}
+	if !strings.ContainsAny(base, "*?[") {
+		return impPath == base || strings.HasPrefix(impPath, base+"/")
+	}
+	if ok, err := path.Match(base, impPath); err == nil && ok {
+		return true
+	}
+	return matchSubtreeWildcard(impPath, base)
+}
+
+func isForbidden(impPath string, forbidden []string, modulePath string) bool {
+	allowSegmentFallback := modulePath == ""
+	for _, raw := range forbidden {
+		for _, cand := range expandImportPattern(raw, modulePath) {
+			if matchForbidCandidate(impPath, cand, allowSegmentFallback) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func matchForbidCandidate(impPath, cand string, allowSegmentFallback bool) bool {
+	if base, ok := strings.CutSuffix(cand, "/..."); ok {
+		base = strings.TrimSuffix(base, "/")
+		if matchSubtreeEllipsis(impPath, base) {
+			return true
+		}
+		if allowSegmentFallback && !strings.ContainsAny(base, "*?[") && !hasDomainPrefix(base) {
+			return strings.Contains(impPath, "/"+base+"/") || strings.HasSuffix(impPath, "/"+base)
+		}
+		return false
+	}
+
+	if base, ok := strings.CutSuffix(cand, "/*"); ok {
+		base = strings.TrimSuffix(base, "/")
+		if matchSubtreeWildcard(impPath, base) {
+			return true
+		}
+		if allowSegmentFallback && !strings.ContainsAny(base, "*?[") && !hasDomainPrefix(base) {
+			return strings.Contains(impPath, "/"+base+"/")
+		}
+		return false
+	}
+
+	if strings.ContainsAny(cand, "*?[") {
+		if ok, err := path.Match(cand, impPath); err == nil && ok {
+			return true
+		}
+		return matchSubtreeWildcard(impPath, cand)
+	}
+
+	return impPath == cand ||
+		strings.HasPrefix(impPath, cand+"/") ||
+		strings.Contains(impPath, "/"+cand+"/") ||
+		strings.HasSuffix(impPath, "/"+cand)
+}
+
+func isAllowed(impPath string, allowed []string, modulePath string) bool {
+	for _, raw := range allowed {
+		for _, cand := range expandImportPattern(raw, modulePath) {
+			if matchAllowCandidate(impPath, cand) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func matchAllowCandidate(impPath, cand string) bool {
+	if base, ok := strings.CutSuffix(cand, "/..."); ok {
+		return matchSubtreeEllipsis(impPath, strings.TrimSuffix(base, "/"))
+	}
+	if base, ok := strings.CutSuffix(cand, "/*"); ok {
+		return matchSubtreeWildcard(impPath, strings.TrimSuffix(base, "/"))
+	}
+	if strings.ContainsAny(cand, "*?[") {
+		ok, err := path.Match(cand, impPath)
+		return err == nil && ok
+	}
+	return impPath == cand
+}
+
+// CheckRequireFiles checks that every package directory under each layer
 // contains files matching all configured require_files names or glob patterns.
 // It inspects directory entries only and performs no AST parsing.
 func CheckRequireFiles(cfg *config.Config) ([]Violation, error) {
-	return checkRequireFiles(cfg, nil)
+	analyzer, err := resolveAnalyzer(Options{})
+	if err != nil {
+		return nil, err
+	}
+	return checkRequireFiles(cfg, nil, analyzer)
 }
 
 // CheckRequireFilesForFiles behaves like CheckRequireFiles, but only inspects
 // package directories containing the specified files instead of walking each
 // layer directory.
 func CheckRequireFilesForFiles(cfg *config.Config, files []string) ([]Violation, error) {
-	return checkRequireFiles(cfg, newFileFilter(files))
+	analyzer, err := resolveAnalyzer(Options{})
+	if err != nil {
+		return nil, err
+	}
+	return checkRequireFiles(cfg, newFileFilter(files), analyzer)
 }
 
-func checkRequireFiles(cfg *config.Config, filter *fileFilter) ([]Violation, error) {
+func checkRequireFiles(cfg *config.Config, filter *fileFilter, analyzer lang.Analyzer) ([]Violation, error) {
 	var violations []Violation
 
 	for _, layer := range cfg.Layers {
@@ -449,8 +647,8 @@ func checkRequireFiles(cfg *config.Config, filter *fileFilter) ([]Violation, err
 			return nil, fmt.Errorf("layer %q path %q is not a directory", layer.Name, layer.Path)
 		}
 
-		checkDir := func(path string) error {
-			entries, err := os.ReadDir(path)
+		checkDir := func(dirPath string) error {
+			entries, err := os.ReadDir(dirPath)
 			if errors.Is(err, os.ErrNotExist) {
 				return nil
 			}
@@ -459,25 +657,25 @@ func checkRequireFiles(cfg *config.Config, filter *fileFilter) ([]Violation, err
 			}
 
 			var files []string
-			hasGoFile := false
+			hasSourceFile := false
 			for _, entry := range entries {
 				if entry.IsDir() {
 					continue
 				}
 				name := entry.Name()
 				files = append(files, name)
-				if strings.HasSuffix(name, ".go") {
-					hasGoFile = true
+				if analyzer.IsSourceFile(name) {
+					hasSourceFile = true
 				}
 			}
-			if !hasGoFile {
+			if !hasSourceFile {
 				return nil
 			}
 
 			for _, pattern := range layer.RequireFiles.Files {
 				matched, err := hasMatchingFile(files, pattern)
 				if err != nil {
-					return fmt.Errorf("layer %q matching %q in %s: %w", layer.Name, pattern, path, err)
+					return fmt.Errorf("layer %q matching %q in %s: %w", layer.Name, pattern, dirPath, err)
 				}
 				if !matched {
 					violations = append(violations, Violation{
@@ -485,7 +683,7 @@ func checkRequireFiles(cfg *config.Config, filter *fileFilter) ([]Violation, err
 						Rule:    RuleRequireFiles,
 						Subject: pattern,
 						Message: fmt.Sprintf("[%s] missing required file %q", layer.Name, pattern),
-						File:    filepath.ToSlash(path),
+						File:    filepath.ToSlash(dirPath),
 						FixHint: meta.FixHint,
 						Example: meta.Example,
 					})
@@ -501,7 +699,7 @@ func checkRequireFiles(cfg *config.Config, filter *fileFilter) ([]Violation, err
 			for _, f := range filter.files {
 				dir := filepath.Dir(f)
 				rel, ok := relUnderDir(dir, root)
-				if !ok || hasSkippedSegment(rel) {
+				if !ok || hasSkippedSegment(rel, analyzer) {
 					continue
 				}
 				if _, seen := seenDirs[dir]; seen {
@@ -519,17 +717,17 @@ func checkRequireFiles(cfg *config.Config, filter *fileFilter) ([]Violation, err
 			continue
 		}
 
-		err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
 			if !d.IsDir() {
 				return nil
 			}
-			if path != root && shouldSkipDir(d.Name()) {
+			if p != root && lang.ShouldSkipDir(analyzer, d.Name()) {
 				return filepath.SkipDir
 			}
-			return checkDir(path)
+			return checkDir(p)
 		})
 		if err != nil {
 			return nil, err
@@ -537,13 +735,6 @@ func checkRequireFiles(cfg *config.Config, filter *fileFilter) ([]Violation, err
 	}
 
 	return violations, nil
-}
-
-func shouldSkipDir(name string) bool {
-	return name == "testdata" ||
-		name == "vendor" ||
-		strings.HasPrefix(name, ".") ||
-		strings.HasPrefix(name, "_")
 }
 
 func hasMatchingFile(files []string, pattern string) (bool, error) {

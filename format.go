@@ -105,7 +105,7 @@ func writeJSONViolations(w io.Writer, violations []rules.Violation) error {
 	for _, v := range violations {
 		var imp, missingFile string
 		switch v.Rule {
-		case rules.RuleForbidImports, rules.RuleAllowImports:
+		case rules.RuleForbidImports, rules.RuleAllowImports, rules.RuleAllowInternalImports:
 			imp = v.Subject
 		case rules.RuleRequireFiles:
 			missingFile = v.Subject
@@ -208,11 +208,13 @@ type sarifRegion struct {
 
 func sarifRuleDescription(ruleID string) string {
 	switch ruleID {
-	case "forbid_imports":
+	case rules.RuleForbidImports:
 		return "Disallows imports matching forbidden package patterns"
-	case "allow_imports":
+	case rules.RuleAllowImports:
 		return "Requires imports to match the configured allowlist"
-	case "require_files":
+	case rules.RuleAllowInternalImports:
+		return "Requires module-internal imports to match the configured allowlist"
+	case rules.RuleRequireFiles:
 		return "Requires Go package directories to contain matching files"
 	default:
 		return fmt.Sprintf("Curb architecture rule %s", ruleID)
