@@ -135,53 +135,17 @@ func (r ImportRule) IsActive() bool {
 	return r.Imports != nil
 }
 
-// FixHintOr returns the rule's own fix_hint if set, otherwise fallback.
-func (r ImportRule) FixHintOr(fallback string) string {
-	if r.FixHint != "" {
-		return r.FixHint
-	}
-	return fallback
-}
-
-// ExampleOr returns the rule's own example if set, otherwise fallback.
-func (r ImportRule) ExampleOr(fallback string) string {
-	if r.Example != "" {
-		return r.Example
-	}
-	return fallback
-}
-
 func (r *ImportRule) UnmarshalYAML(node *yaml.Node) error {
-	switch node.Kind {
-	case yaml.ScalarNode:
-		if node.Tag == "!!null" {
-			return nil
-		}
-		return fmt.Errorf("line %d: expected sequence or mapping for import rule", node.Line)
-	case yaml.SequenceNode:
-		var imports []string
-		if err := node.Decode(&imports); err != nil {
-			return err
-		}
-		if imports == nil {
-			imports = []string{}
-		}
-		r.Imports = imports
-		return nil
-	case yaml.MappingNode:
-		type rawImportRule ImportRule
-		var raw rawImportRule
-		if err := node.Load(&raw, yaml.WithKnownFields()); err != nil {
-			return err
-		}
-		if raw.Imports == nil && hasMappingKey(node, "imports") && !isMappingValueNull(node, "imports") {
-			raw.Imports = []string{}
-		}
-		*r = ImportRule(raw)
-		return nil
-	default:
-		return fmt.Errorf("line %d: expected sequence or mapping for import rule", node.Line)
-	}
+	type rawImportRule ImportRule
+	var raw rawImportRule
+	return unmarshalListRule(
+		node,
+		"import rule",
+		"imports",
+		&raw,
+		func(x *rawImportRule) *[]string { return &x.Imports },
+		func(x rawImportRule) { *r = ImportRule(x) },
+	)
 }
 
 // FileRule configures require_files for a layer.
@@ -207,72 +171,68 @@ func (r FileRule) Meta() RuleMeta {
 	}
 }
 
-// FixHintOr returns the rule's own fix_hint if set, otherwise fallback.
-func (r FileRule) FixHintOr(fallback string) string {
-	if r.FixHint != "" {
-		return r.FixHint
-	}
-	return fallback
-}
-
-// ExampleOr returns the rule's own example if set, otherwise fallback.
-func (r FileRule) ExampleOr(fallback string) string {
-	if r.Example != "" {
-		return r.Example
-	}
-	return fallback
-}
-
 func (r *FileRule) UnmarshalYAML(node *yaml.Node) error {
+	type rawFileRule FileRule
+	var raw rawFileRule
+	return unmarshalListRule(
+		node,
+		"require_files rule",
+		"files",
+		&raw,
+		func(x *rawFileRule) *[]string { return &x.Files },
+		func(x rawFileRule) { *r = FileRule(x) },
+	)
+}
+
+func unmarshalListRule[T any](
+	node *yaml.Node,
+	ruleName string,
+	listKey string,
+	raw *T,
+	listField func(*T) *[]string,
+	assign func(T),
+) error {
 	switch node.Kind {
 	case yaml.ScalarNode:
 		if node.Tag == "!!null" {
 			return nil
 		}
-		return fmt.Errorf("line %d: expected sequence or mapping for require_files rule", node.Line)
+		return fmt.Errorf("line %d: expected sequence or mapping for %s", node.Line, ruleName)
 	case yaml.SequenceNode:
-		var files []string
-		if err := node.Decode(&files); err != nil {
+		var items []string
+		if err := node.Decode(&items); err != nil {
 			return err
 		}
-		if files == nil {
-			files = []string{}
+		if items == nil {
+			items = []string{}
 		}
-		r.Files = files
+		*listField(raw) = items
+		assign(*raw)
 		return nil
 	case yaml.MappingNode:
-		type rawFileRule FileRule
-		var raw rawFileRule
-		if err := node.Load(&raw, yaml.WithKnownFields()); err != nil {
+		if err := node.Load(raw, yaml.WithKnownFields()); err != nil {
 			return err
 		}
-		if raw.Files == nil && hasMappingKey(node, "files") && !isMappingValueNull(node, "files") {
-			raw.Files = []string{}
+		list := listField(raw)
+		if *list == nil {
+			if v, ok := findMappingValue(node, listKey); ok && (v.Kind != yaml.ScalarNode || v.Tag != "!!null") {
+				*list = []string{}
+			}
 		}
-		*r = FileRule(raw)
+		assign(*raw)
 		return nil
 	default:
-		return fmt.Errorf("line %d: expected sequence or mapping for require_files rule", node.Line)
+		return fmt.Errorf("line %d: expected sequence or mapping for %s", node.Line, ruleName)
 	}
 }
 
-func hasMappingKey(node *yaml.Node, key string) bool {
+func findMappingValue(node *yaml.Node, key string) (*yaml.Node, bool) {
 	for i := 0; i+1 < len(node.Content); i += 2 {
 		if node.Content[i].Value == key {
-			return true
+			return node.Content[i+1], true
 		}
 	}
-	return false
-}
-
-func isMappingValueNull(node *yaml.Node, key string) bool {
-	for i := 0; i+1 < len(node.Content); i += 2 {
-		if node.Content[i].Value == key {
-			v := node.Content[i+1]
-			return v.Kind == yaml.ScalarNode && v.Tag == "!!null"
-		}
-	}
-	return false
+	return nil, false
 }
 
 func validateRuleMeta(label string, meta RuleMeta, errs *[]string) {

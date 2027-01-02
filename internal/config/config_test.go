@@ -39,8 +39,8 @@ layers:
 	if !reflect.DeepEqual(cfg.Layers[0].RequireFiles.Files, want) {
 		t.Fatalf("RequireFiles.Files = %v, want %v", cfg.Layers[0].RequireFiles.Files, want)
 	}
-	if cfg.Layers[0].RequireFiles.FixHintOr(cfg.Layers[0].FixHint) != "Add doc.go and unit tests." {
-		t.Fatalf("unexpected resolved fix hint: %q", cfg.Layers[0].RequireFiles.FixHintOr(cfg.Layers[0].FixHint))
+	if got := cfg.Layers[0].RequireFiles.Meta().WithDefaults(cfg.Layers[0].Meta()).FixHint; got != "Add doc.go and unit tests." {
+		t.Fatalf("unexpected resolved fix hint: %q", got)
 	}
 }
 
@@ -73,8 +73,8 @@ layers:
 	if !reflect.DeepEqual(layer.ForbidImports.Imports, []string{"os/exec"}) {
 		t.Fatalf("ForbidImports.Imports = %v", layer.ForbidImports.Imports)
 	}
-	if layer.ForbidImports.FixHintOr(layer.FixHint) != "Never exec from domain." {
-		t.Fatalf("ForbidImports fix hint = %q", layer.ForbidImports.FixHint)
+	if got := layer.ForbidImports.Meta().WithDefaults(layer.Meta()).FixHint; got != "Never exec from domain." {
+		t.Fatalf("ForbidImports fix hint = %q", got)
 	}
 
 	wantAllow := []string{"context", "errors", "github.com/example/app/internal/domain"}
@@ -84,15 +84,15 @@ layers:
 	if !layer.AllowImports.IsActive() {
 		t.Fatal("expected AllowImports to be active")
 	}
-	if layer.AllowImports.FixHintOr(layer.FixHint) != "Domain may only import approved packages." {
-		t.Fatalf("AllowImports fix hint = %q", layer.AllowImports.FixHint)
+	if got := layer.AllowImports.Meta().WithDefaults(layer.Meta()).FixHint; got != "Domain may only import approved packages." {
+		t.Fatalf("AllowImports fix hint = %q", got)
 	}
 
 	if !reflect.DeepEqual(layer.RequireFiles.Files, []string{"doc.go"}) {
 		t.Fatalf("RequireFiles.Files = %v", layer.RequireFiles.Files)
 	}
-	if layer.RequireFiles.FixHintOr(layer.FixHint) != "Document every domain package." {
-		t.Fatalf("RequireFiles fix hint = %q", layer.RequireFiles.FixHint)
+	if got := layer.RequireFiles.Meta().WithDefaults(layer.Meta()).FixHint; got != "Document every domain package." {
+		t.Fatalf("RequireFiles fix hint = %q", got)
 	}
 }
 
@@ -117,8 +117,8 @@ layers:
 		if !reflect.DeepEqual(layer.AllowImports.Imports, []string{"fmt", "strings"}) {
 			t.Fatalf("AllowImports.Imports = %v", layer.AllowImports.Imports)
 		}
-		if layer.AllowImports.FixHintOr(layer.FixHint) != "Keep core minimal." {
-			t.Fatalf("expected fallback fix hint, got %q", layer.AllowImports.FixHintOr(layer.FixHint))
+		if got := layer.AllowImports.Meta().WithDefaults(layer.Meta()).FixHint; got != "Keep core minimal." {
+			t.Fatalf("expected fallback fix hint, got %q", got)
 		}
 	})
 
