@@ -121,10 +121,7 @@ func runWithCache(cfg *config.Config, opts Options, cache *importCache) ([]Viola
 		return nil, err
 	}
 
-	violations := make([]Violation, 0, len(importViolations)+len(fileViolations))
-	violations = append(violations, importViolations...)
-	violations = append(violations, fileViolations...)
-	return violations, nil
+	return slices.Concat(importViolations, fileViolations), nil
 }
 
 type parsedImport struct {
@@ -265,10 +262,7 @@ func runImportRules(cfg *config.Config, filter *fileFilter, cache *importCache, 
 		}
 	}
 
-	violations := make([]Violation, 0, len(forbidViolations)+len(allowViolations))
-	violations = append(violations, forbidViolations...)
-	violations = append(violations, allowViolations...)
-	return violations, nil
+	return slices.Concat(forbidViolations, allowViolations), nil
 }
 
 // fileFilter holds a deduplicated, sorted list of normalized file paths.
@@ -382,16 +376,13 @@ func walkLayerGoFiles(root string, filter *fileFilter, fn func(path string) erro
 }
 
 func isForbidden(impPath string, forbidden []string) bool {
-	for _, f := range forbidden {
+	return slices.ContainsFunc(forbidden, func(f string) bool {
 		f = strings.TrimSuffix(f, "/")
-		if impPath == f || strings.HasPrefix(impPath, f+"/") {
-			return true
-		}
-		if strings.Contains(impPath, "/"+f+"/") || strings.HasSuffix(impPath, "/"+f) {
-			return true
-		}
-	}
-	return false
+		return impPath == f ||
+			strings.HasPrefix(impPath, f+"/") ||
+			strings.Contains(impPath, "/"+f+"/") ||
+			strings.HasSuffix(impPath, "/"+f)
+	})
 }
 
 func isAllowed(impPath string, allowed []string) bool {

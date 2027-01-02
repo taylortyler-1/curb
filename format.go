@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 
@@ -33,10 +34,8 @@ var supportedFormats = []string{
 
 func parseOutputFormat(raw string) (string, error) {
 	normalized := strings.ToLower(strings.TrimSpace(raw))
-	for _, f := range supportedFormats {
-		if normalized == f {
-			return f, nil
-		}
+	if slices.Contains(supportedFormats, normalized) {
+		return normalized, nil
 	}
 	return "", fmt.Errorf("unsupported format %q (valid: %s)", raw, strings.Join(supportedFormats, ", "))
 }
