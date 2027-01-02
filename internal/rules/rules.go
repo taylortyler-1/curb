@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -325,12 +326,7 @@ func hasSkippedSegment(rel string) bool {
 	if rel == "." || rel == "" {
 		return false
 	}
-	for _, seg := range strings.Split(filepath.ToSlash(rel), "/") {
-		if shouldSkipDir(seg) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(strings.Split(filepath.ToSlash(rel), "/"), shouldSkipDir)
 }
 
 func walkLayerGoFiles(root string, filter *fileFilter, fn func(path string) error) error {
