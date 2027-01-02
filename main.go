@@ -266,7 +266,7 @@ func resolveToolVersion(ver string, readBuildInfo func() (*debug.BuildInfo, bool
 
 func splitFilesFlag(raw string) []string {
 	var files []string
-	for _, part := range strings.Split(raw, ",") {
+	for part := range strings.SplitSeq(raw, ",") {
 		if trimmed := strings.TrimSpace(part); trimmed != "" {
 			files = append(files, trimmed)
 		}
@@ -344,16 +344,20 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
+	reportWrite := func(path string, created bool) {
+		if created {
+			fmt.Fprintf(stdout, "curb: created %s\n", path)
+		} else {
+			fmt.Fprintf(stdout, "curb: %s already exists, skipping\n", path)
+		}
+	}
+
 	created, err := scaffold.WriteConfig(*configPath, *force)
 	if err != nil {
 		fmt.Fprintf(stderr, "curb init: %v\n", err)
 		return 1
 	}
-	if created {
-		fmt.Fprintf(stdout, "curb: created %s\n", *configPath)
-	} else {
-		fmt.Fprintf(stdout, "curb: %s already exists, skipping\n", *configPath)
-	}
+	reportWrite(*configPath, created)
 
 	if targetScript != "" && platform != "ci" {
 		created, err = scaffold.WriteHookScriptForPlatform(targetScript, platform, *force)
@@ -361,11 +365,7 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "curb init: %v\n", err)
 			return 1
 		}
-		if created {
-			fmt.Fprintf(stdout, "curb: created %s\n", targetScript)
-		} else {
-			fmt.Fprintf(stdout, "curb: %s already exists, skipping\n", targetScript)
-		}
+		reportWrite(targetScript, created)
 	}
 
 	hookConfigPath, err := scaffold.DefaultHookConfigPath(platform)
@@ -379,11 +379,7 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "curb init: %v\n", err)
 			return 1
 		}
-		if created {
-			fmt.Fprintf(stdout, "curb: created %s\n", hookConfigPath)
-		} else {
-			fmt.Fprintf(stdout, "curb: %s already exists, skipping\n", hookConfigPath)
-		}
+		reportWrite(hookConfigPath, created)
 	}
 
 	snippet, err := scaffold.SetupSnippet(platform, targetScript)
