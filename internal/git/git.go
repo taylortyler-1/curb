@@ -95,19 +95,25 @@ func hasHEAD() bool {
 	return cmd.Run() == nil
 }
 
-func runNullList(args ...string) ([]string, error) {
-	cmd := exec.Command("git", args...)
-	out, err := cmd.Output()
+func runGit(args ...string) ([]byte, error) {
+	out, err := exec.Command("git", args...).Output()
 	if err != nil {
 		return nil, fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
+	}
+	return out, nil
+}
+
+func runNullList(args ...string) ([]string, error) {
+	out, err := runGit(args...)
+	if err != nil {
+		return nil, err
 	}
 	if len(out) == 0 {
 		return nil, nil
 	}
 
-	parts := strings.Split(string(out), "\x00")
-	files := make([]string, 0, len(parts))
-	for _, p := range parts {
+	var files []string
+	for p := range strings.SplitSeq(string(out), "\x00") {
 		if p != "" {
 			files = append(files, p)
 		}
@@ -116,10 +122,9 @@ func runNullList(args ...string) ([]string, error) {
 }
 
 func runNameStatus(args ...string) ([]Change, error) {
-	cmd := exec.Command("git", args...)
-	out, err := cmd.Output()
+	out, err := runGit(args...)
 	if err != nil {
-		return nil, fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
+		return nil, err
 	}
 	return parseNameStatus(out)
 }
@@ -142,42 +147,35 @@ func parseNameStatus(out []byte) ([]Change, error) {
 		}
 
 		switch code[0] {
-		case 'A':
+		case 'A', 'M', 'T', 'U', 'D':
+			status := StatusModified
+			switch code[0] {
+			case 'A':
+				status = StatusAdded
+			case 'D':
+				status = StatusDeleted
+			}
 			changes = append(changes, Change{
 				Path:   parts[i+1],
-				Status: StatusAdded,
+				Status: status,
 			})
 			i += 2
-		case 'M', 'T', 'U':
-			changes = append(changes, Change{
-				Path:   parts[i+1],
-				Status: StatusModified,
-			})
-			i += 2
-		case 'D':
-			changes = append(changes, Change{
-				Path:   parts[i+1],
-				Status: StatusDeleted,
-			})
-			i += 2
-		case 'R':
+		case 'R', 'C':
 			if i+2 >= len(parts) {
-				return nil, fmt.Errorf("unexpected end of git name-status output for rename %q", code)
+				kind := "rename"
+				if code[0] == 'C' {
+					kind = "copy"
+				}
+				return nil, fmt.Errorf("unexpected end of git name-status output for %s %q", kind, code)
+			}
+			status := StatusRenamed
+			if code[0] == 'C' {
+				status = StatusAdded
 			}
 			changes = append(changes, Change{
 				OldPath: parts[i+1],
 				Path:    parts[i+2],
-				Status:  StatusRenamed,
-			})
-			i += 3
-		case 'C':
-			if i+2 >= len(parts) {
-				return nil, fmt.Errorf("unexpected end of git name-status output for copy %q", code)
-			}
-			changes = append(changes, Change{
-				OldPath: parts[i+1],
-				Path:    parts[i+2],
-				Status:  StatusAdded,
+				Status:  status,
 			})
 			i += 3
 		default:
