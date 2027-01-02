@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -141,9 +142,7 @@ fi
 
 // SupportedPlatforms returns the list of valid platform names for curb init.
 func SupportedPlatforms() []string {
-	out := make([]string, len(supportedPlatforms))
-	copy(out, supportedPlatforms)
-	return out
+	return slices.Clone(supportedPlatforms)
 }
 
 // NormalizePlatform validates and normalizes a platform/agent name.
@@ -153,10 +152,8 @@ func NormalizePlatform(name string) (string, error) {
 	if normalized == "" {
 		return DefaultPlatform, nil
 	}
-	for _, p := range supportedPlatforms {
-		if normalized == p {
-			return p, nil
-		}
+	if slices.Contains(supportedPlatforms, normalized) {
+		return normalized, nil
 	}
 	return "", fmt.Errorf("unsupported platform %q (valid: %s)", name, strings.Join(supportedPlatforms, ", "))
 }
@@ -219,12 +216,16 @@ func HookScript(platform string) (string, error) {
 // HookConfig returns the generated hook config file contents for a platform.
 // It returns an empty string for platforms that do not scaffold a hook config file.
 func HookConfig(platform, scriptPath string) (string, error) {
+	return hookConfigForPath(antigravityHookConfigPath, platform, scriptPath)
+}
+
+func hookConfigForPath(configPath, platform, scriptPath string) (string, error) {
 	p, err := NormalizePlatform(platform)
 	if err != nil {
 		return "", err
 	}
 	if p == "antigravity" {
-		return antigravityHookConfig(antigravityHookConfigPath, scriptPath), nil
+		return antigravityHookConfig(configPath, scriptPath), nil
 	}
 	return "", nil
 }
@@ -394,14 +395,14 @@ func WriteHookScriptForPlatform(path, platform string, force bool) (created bool
 
 // WriteHookConfigForPlatform writes a platform's hook configuration file (such as .agents/hooks.json).
 func WriteHookConfigForPlatform(path, platform, scriptPath string, force bool) (created bool, err error) {
-	p, err := NormalizePlatform(platform)
+	cfg, err := hookConfigForPath(path, platform, scriptPath)
 	if err != nil {
 		return false, err
 	}
-	if p != "antigravity" {
+	if cfg == "" {
 		return false, nil
 	}
-	return writeFile(path, []byte(antigravityHookConfig(path, scriptPath)), 0644, force)
+	return writeFile(path, []byte(cfg), 0644, force)
 }
 
 func antigravityHookConfig(configPath, scriptPath string) string {

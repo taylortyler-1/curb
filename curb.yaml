@@ -63,8 +63,9 @@ layers:
         - fmt
         - os
         - path/filepath
+        - slices
         - strings
-      fix_hint: "Keep internal/scaffold minimal: only errors, fmt, os, path/filepath, and strings are allowed."
+      fix_hint: "Keep internal/scaffold minimal: only errors, fmt, os, path/filepath, slices, and strings are allowed."
     require_files:
       files:
         - "*_test.go"
