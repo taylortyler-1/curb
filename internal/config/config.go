@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -55,9 +56,23 @@ func (m RuleMeta) WithDefaults(fallback RuleMeta) RuleMeta {
 }
 
 type Config struct {
-	Version int     `yaml:"version"`
-	Layers  []Layer `yaml:"layers"`
-	Guards  []Guard `yaml:"guards,omitempty"`
+	Version     int     `yaml:"version"`
+	IgnoreTests *bool   `yaml:"ignore_tests,omitempty"`
+	Layers      []Layer `yaml:"layers"`
+	Guards      []Guard `yaml:"guards,omitempty"`
+}
+
+// ShouldIgnoreTests reports whether test files should be skipped for layer.
+// Per-layer ignore_tests overrides the global setting; when neither is set,
+// test files are ignored by default.
+func (c *Config) ShouldIgnoreTests(layer Layer) bool {
+	if layer.IgnoreTests != nil {
+		return *layer.IgnoreTests
+	}
+	if c != nil && c.IgnoreTests != nil {
+		return *c.IgnoreTests
+	}
+	return true
 }
 
 // Guard reserves the top-level guards section for language-agnostic diff and
@@ -83,16 +98,18 @@ func (g Guard) Meta() RuleMeta {
 }
 
 type Layer struct {
-	Name          string     `yaml:"name"`
-	Path          string     `yaml:"path"`
-	ForbidImports ImportRule `yaml:"forbid_imports"`
-	AllowImports  ImportRule `yaml:"allow_imports"`
-	RequireFiles  FileRule   `yaml:"require_files"`
-	FixHint       string     `yaml:"fix_hint"`
-	Example       string     `yaml:"example"`
-	Severity      string     `yaml:"severity"`
-	Stage         string     `yaml:"stage"`
-	Waiver        string     `yaml:"waiver"`
+	Name                 string     `yaml:"name"`
+	Path                 string     `yaml:"path"`
+	IgnoreTests          *bool      `yaml:"ignore_tests,omitempty"`
+	ForbidImports        ImportRule `yaml:"forbid_imports"`
+	AllowImports         ImportRule `yaml:"allow_imports"`
+	AllowInternalImports ImportRule `yaml:"allow_internal_imports"`
+	RequireFiles         FileRule   `yaml:"require_files"`
+	FixHint              string     `yaml:"fix_hint"`
+	Example              string     `yaml:"example"`
+	Severity             string     `yaml:"severity"`
+	Stage                string     `yaml:"stage"`
+	Waiver               string     `yaml:"waiver"`
 }
 
 // Meta returns the layer's optional rule metadata.
@@ -106,9 +123,9 @@ func (l Layer) Meta() RuleMeta {
 	}
 }
 
-// ImportRule configures forbid_imports or allow_imports for a layer.
-// In YAML it accepts either a shorthand list of import paths or a mapping
-// with rule-specific fields (imports, fix_hint, example, severity, stage, waiver).
+// ImportRule configures forbid_imports, allow_imports, or allow_internal_imports
+// for a layer. In YAML it accepts either a shorthand list of import paths or a
+// mapping with rule-specific fields (imports, fix_hint, example, severity, stage, waiver).
 type ImportRule struct {
 	Imports  []string `yaml:"imports"`
 	FixHint  string   `yaml:"fix_hint"`
@@ -253,6 +270,35 @@ func validateRuleMeta(label string, meta RuleMeta, errs *[]string) {
 	}
 }
 
+func validateImportPatterns(label, ruleName string, imports []string, errs *[]string) {
+	for j, imp := range imports {
+		trimmed := strings.TrimSpace(imp)
+		if trimmed == "" {
+			*errs = append(*errs, fmt.Sprintf("%s: %s[%d] must not be empty", label, ruleName, j))
+			continue
+		}
+
+		var base string
+		switch {
+		case strings.HasSuffix(trimmed, "/..."):
+			base = strings.TrimSuffix(trimmed, "/...")
+		case strings.HasSuffix(trimmed, "/*"):
+			base = strings.TrimSuffix(trimmed, "/*")
+		default:
+			base = trimmed
+		}
+		base = strings.TrimSuffix(base, "/")
+
+		if base == "" || base == "..." || base == "*" {
+			*errs = append(*errs, fmt.Sprintf("%s: %s[%d] %q is not a valid import pattern", label, ruleName, j, imp))
+			continue
+		}
+		if _, err := path.Match(base, ""); err != nil {
+			*errs = append(*errs, fmt.Sprintf("%s: %s[%d] %q is not a valid import pattern: %v", label, ruleName, j, imp, err))
+		}
+	}
+}
+
 // Validate checks that the configuration contains a supported version, valid
 // layer and guard definitions, and valid rule entries. It collects all problems
 // into a single readable error message.
@@ -298,26 +344,12 @@ func (c *Config) Validate() error {
 		validateRuleMeta(label, layer.Meta(), &errs)
 		validateRuleMeta(label+".forbid_imports", layer.ForbidImports.Meta(), &errs)
 		validateRuleMeta(label+".allow_imports", layer.AllowImports.Meta(), &errs)
+		validateRuleMeta(label+".allow_internal_imports", layer.AllowInternalImports.Meta(), &errs)
 		validateRuleMeta(label+".require_files", layer.RequireFiles.Meta(), &errs)
 
-		for j, imp := range layer.ForbidImports.Imports {
-			if strings.TrimSpace(imp) == "" {
-				errs = append(errs, fmt.Sprintf("%s: forbid_imports[%d] must not be empty", label, j))
-			}
-		}
-
-		for j, imp := range layer.AllowImports.Imports {
-			trimmed := strings.TrimSpace(imp)
-			if trimmed == "" {
-				errs = append(errs, fmt.Sprintf("%s: allow_imports[%d] must not be empty", label, j))
-				continue
-			}
-			normalized := strings.TrimSuffix(trimmed, "/...")
-			normalized = strings.TrimSuffix(normalized, "/")
-			if normalized == "" || normalized == "..." {
-				errs = append(errs, fmt.Sprintf("%s: allow_imports[%d] %q is not a valid import pattern", label, j, imp))
-			}
-		}
+		validateImportPatterns(label, "forbid_imports", layer.ForbidImports.Imports, &errs)
+		validateImportPatterns(label, "allow_imports", layer.AllowImports.Imports, &errs)
+		validateImportPatterns(label, "allow_internal_imports", layer.AllowInternalImports.Imports, &errs)
 
 		for j, pattern := range layer.RequireFiles.Files {
 			if strings.TrimSpace(pattern) == "" {

@@ -838,3 +838,93 @@ func TestAntigravityStopHookEndToEnd(t *testing.T) {
 		}
 	})
 }
+
+func TestRunCheckV020ImportFeatures(t *testing.T) {
+	repoDir := t.TempDir()
+	writeFile := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(repoDir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatalf("mkdir %s: %v", rel, err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0644); err != nil {
+			t.Fatalf("write %s: %v", rel, err)
+		}
+	}
+
+	writeFile("go.mod", "module github.com/acme/accessible-mcp\n\ngo 1.24\n")
+	writeFile("curb.yaml", `version: 1
+ignore_tests: false
+layers:
+  - name: a11y
+    path: internal/a11y
+    ignore_tests: true
+    forbid_imports:
+      - net/http
+      - github.com/chromedp/*
+    allow_internal_imports:
+      imports: []
+      fix_hint: "Keep internal/a11y free of internal dependencies."
+  - name: config
+    path: internal/config
+    allow_internal_imports:
+      imports:
+        - internal/a11y
+      fix_hint: "internal/config may only import internal/a11y."
+`)
+	writeFile("internal/a11y/tree.go", `package a11y
+
+import (
+	"fmt"
+	"github.com/chromedp/cdproto/dom"
+)
+`)
+	writeFile("internal/a11y/tree_test.go", `package a11y
+
+import "net/http/httptest"
+`)
+	writeFile("internal/config/config.go", `package config
+
+import (
+	"github.com/acme/accessible-mcp/internal/a11y"
+	"github.com/acme/accessible-mcp/internal/httpapi"
+)
+`)
+	writeFile("internal/config/config_test.go", `package config
+
+import "github.com/acme/accessible-mcp/internal/httpapi"
+`)
+
+	t.Chdir(repoDir)
+
+	var valOut, valErr bytes.Buffer
+	if code := runValidate([]string{"--config", "curb.yaml"}, &valOut, &valErr); code != 0 {
+		t.Fatalf("runValidate exit = %d, want 0 (stderr: %s)", code, valErr.String())
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := runCheck([]string{"--config", "curb.yaml", "--format", "json"}, &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("runCheck exit = %d, want 1 (stderr: %s)", code, stderr.String())
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("expected empty stderr for json format, got %q", stderr.String())
+	}
+
+	var parsed jsonOutput
+	if err := json.Unmarshal(stdout.Bytes(), &parsed); err != nil {
+		t.Fatalf("unmarshal json: %v\nstdout:\n%s", err, stdout.String())
+	}
+	if len(parsed.Violations) != 3 {
+		t.Fatalf("expected 3 violations (cdproto/dom in a11y + httpapi in config.go & config_test.go), got %d: %+v", len(parsed.Violations), parsed.Violations)
+	}
+	if parsed.Violations[0].Rule != "forbid_imports" || parsed.Violations[0].Import != "github.com/chromedp/cdproto/dom" {
+		t.Errorf("violation[0] = %+v", parsed.Violations[0])
+	}
+	if parsed.Violations[1].Rule != "allow_internal_imports" || parsed.Violations[1].File != "internal/config/config.go" || parsed.Violations[1].Import != "github.com/acme/accessible-mcp/internal/httpapi" {
+		t.Errorf("violation[1] = %+v", parsed.Violations[1])
+	}
+	if parsed.Violations[2].Rule != "allow_internal_imports" || parsed.Violations[2].File != "internal/config/config_test.go" || parsed.Violations[2].Import != "github.com/acme/accessible-mcp/internal/httpapi" {
+		t.Errorf("violation[2] = %+v", parsed.Violations[2])
+	}
+}

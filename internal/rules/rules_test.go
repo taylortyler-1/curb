@@ -3,9 +3,12 @@ package rules
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/taylortyler-1/curb/internal/config"
+	"github.com/taylortyler-1/curb/internal/lang"
+	"github.com/taylortyler-1/curb/internal/lang/golang"
 )
 
 func writeTestFile(t *testing.T, path, content string) {
@@ -1037,7 +1040,11 @@ import (
 			},
 		}
 
-		cache := newImportCache()
+		analyzer, err := golang.New(root)
+		if err != nil {
+			t.Fatalf("golang.New: %v", err)
+		}
+		cache := newImportCache(analyzer)
 		violations, err := runWithCache(cfg, Options{}, cache)
 		if err != nil {
 			t.Fatalf("runWithCache: %v", err)
@@ -1124,7 +1131,11 @@ import (
 			},
 		}
 
-		cache := newImportCache()
+		analyzer, err := golang.New(root)
+		if err != nil {
+			t.Fatalf("golang.New: %v", err)
+		}
+		cache := newImportCache(analyzer)
 		violations, err := runWithCache(cfg, Options{}, cache)
 		if err != nil {
 			t.Fatalf("runWithCache: %v", err)
@@ -1188,4 +1199,424 @@ import (
 			t.Fatalf("expected single violation on renamed file, got %+v", violations)
 		}
 	})
+}
+
+func boolPtr(v bool) *bool { return &v }
+
+func TestGoModRelativeAndWildcardImports(t *testing.T) {
+	t.Run("resolves module-relative paths, /* globs, and /... subtrees across rules", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, filepath.Join(root, "go.mod"), "module github.com/acme/accessible-mcp\n\ngo 1.24\n")
+		writeTestFile(t, filepath.Join(root, "internal", "domain", "service.go"), `package domain
+
+import (
+	"context"
+	"encoding/json"
+	"github.com/acme/accessible-mcp/internal/a11y"
+	"github.com/acme/accessible-mcp/internal/a11y/tree"
+	"github.com/acme/accessible-mcp/internal/browser"
+	"github.com/acme/accessible-mcp/internal/browser/cdp"
+	"github.com/chromedp/chromedp"
+	"github.com/chromedp/cdproto/dom"
+	"github.com/other/repo/internal/a11y"
+)
+`)
+
+		cfg := &config.Config{
+			Version: 1,
+			Layers: []config.Layer{
+				{
+					Name: "domain",
+					Path: filepath.Join(root, "internal", "domain"),
+					ForbidImports: config.ImportRule{
+						Imports: []string{
+							"internal/browser",
+							"github.com/chromedp/*",
+						},
+					},
+					AllowImports: config.ImportRule{
+						Imports: []string{
+							"context",
+							"encoding/*",
+							"internal/a11y/...",
+						},
+					},
+				},
+			},
+		}
+
+		violations, err := Run(cfg, Options{RepoRoot: root})
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+
+		var gotForbid, gotAllow []string
+		for _, v := range violations {
+			switch v.Rule {
+			case RuleForbidImports:
+				gotForbid = append(gotForbid, v.Subject)
+			case RuleAllowImports:
+				gotAllow = append(gotAllow, v.Subject)
+			}
+		}
+
+		wantForbid := []string{
+			"github.com/acme/accessible-mcp/internal/browser",
+			"github.com/acme/accessible-mcp/internal/browser/cdp",
+			"github.com/chromedp/chromedp",
+			"github.com/chromedp/cdproto/dom",
+		}
+		if strings.Join(gotForbid, ",") != strings.Join(wantForbid, ",") {
+			t.Errorf("forbid subjects = %v, want %v", gotForbid, wantForbid)
+		}
+
+		wantAllow := []string{
+			"github.com/acme/accessible-mcp/internal/browser",
+			"github.com/acme/accessible-mcp/internal/browser/cdp",
+			"github.com/chromedp/chromedp",
+			"github.com/chromedp/cdproto/dom",
+			"github.com/other/repo/internal/a11y",
+		}
+		if strings.Join(gotAllow, ",") != strings.Join(wantAllow, ",") {
+			t.Errorf("allow subjects = %v, want %v", gotAllow, wantAllow)
+		}
+	})
+
+	t.Run("distinguishes /* subpackages from /... subtree and supports . and single-segment globs", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, filepath.Join(root, "go.mod"), "module github.com/acme/app\n\ngo 1.24\n")
+		writeTestFile(t, filepath.Join(root, "internal", "svc", "svc.go"), `package svc
+
+import (
+	"github.com/acme/app"
+	"github.com/acme/app/internal/foo"
+	"github.com/acme/app/internal/foo/bar"
+	"github.com/acme/app/internal/sub/mock"
+	"github.com/acme/app/pkg"
+	"github.com/acme/app/pkg/sub"
+)
+`)
+
+		cfg := &config.Config{
+			Version: 1,
+			Layers: []config.Layer{
+				{
+					Name: "svc",
+					Path: filepath.Join(root, "internal", "svc"),
+					AllowImports: config.ImportRule{
+						Imports: []string{
+							".",
+							"internal/foo/*",
+							"internal/*/mock",
+							"pkg/...",
+						},
+					},
+				},
+			},
+		}
+
+		violations, err := Run(cfg, Options{RepoRoot: root})
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		// Only internal/foo itself is not matched by internal/foo/* (which matches subpackages only).
+		if len(violations) != 1 || violations[0].Subject != "github.com/acme/app/internal/foo" {
+			t.Fatalf("got violations = %+v, want only github.com/acme/app/internal/foo", violations)
+		}
+	})
+
+	t.Run("forbid_imports with /* works without go.mod and malformed go.mod returns error", func(t *testing.T) {
+		noModRoot := t.TempDir()
+		writeTestFile(t, filepath.Join(noModRoot, "pkg", "a.go"), `package pkg
+
+import (
+	"github.com/chromedp/cdproto/dom"
+	"github.com/example/app/internal/secret/db"
+)
+`)
+		cfg := &config.Config{
+			Version: 1,
+			Layers: []config.Layer{
+				{
+					Name: "pkg",
+					Path: filepath.Join(noModRoot, "pkg"),
+					ForbidImports: config.ImportRule{
+						Imports: []string{"github.com/chromedp/*", "internal/*"},
+					},
+				},
+			},
+		}
+		violations, err := Run(cfg, Options{RepoRoot: noModRoot})
+		if err != nil {
+			t.Fatalf("Run without go.mod: %v", err)
+		}
+		if len(violations) != 2 {
+			t.Fatalf("expected 2 violations without go.mod, got %+v", violations)
+		}
+
+		badModRoot := t.TempDir()
+		writeTestFile(t, filepath.Join(badModRoot, "go.mod"), "go 1.24\n")
+		writeTestFile(t, filepath.Join(badModRoot, "pkg", "a.go"), "package pkg\n")
+		if _, err := Run(cfg, Options{RepoRoot: badModRoot}); err == nil || !strings.Contains(err.Error(), "go.mod") {
+			t.Fatalf("expected malformed go.mod error, got %v", err)
+		}
+	})
+}
+
+func TestAllowInternalImports(t *testing.T) {
+	t.Run("empty allowlist rejects all internal imports while allowing stdlib and third-party", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, filepath.Join(root, "go.mod"), "module github.com/acme/accessible-mcp\n\ngo 1.24\n")
+		writeTestFile(t, filepath.Join(root, "internal", "a11y", "tree.go"), `package a11y
+
+import (
+	"context"
+	"fmt"
+	"go.yaml.in/yaml/v4"
+	"github.com/acme/accessible-mcp/internal/httpapi"
+)
+`)
+
+		cfg := &config.Config{
+			Version: 1,
+			Layers: []config.Layer{
+				{
+					Name: "a11y",
+					Path: filepath.Join(root, "internal", "a11y"),
+					AllowInternalImports: config.ImportRule{
+						Imports: []string{},
+						FixHint: "internal/a11y must not import other internal packages.",
+					},
+				},
+			},
+		}
+
+		violations, err := Run(cfg, Options{RepoRoot: root})
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if len(violations) != 1 {
+			t.Fatalf("expected 1 violation, got %+v", violations)
+		}
+		v := violations[0]
+		if v.Rule != RuleAllowInternalImports || v.Subject != "github.com/acme/accessible-mcp/internal/httpapi" || v.FixHint != "internal/a11y must not import other internal packages." {
+			t.Fatalf("unexpected violation: %+v", v)
+		}
+	})
+
+	t.Run("module-relative and glob entries block newly added internal packages", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, filepath.Join(root, "go.mod"), "module github.com/acme/accessible-mcp\n\ngo 1.24\n")
+		writeTestFile(t, filepath.Join(root, "internal", "config", "config.go"), `package config
+
+import (
+	"os"
+	"github.com/acme/accessible-mcp/internal/a11y"
+	"github.com/acme/accessible-mcp/internal/shared/types"
+	"github.com/acme/accessible-mcp/internal/httpapi"
+)
+`)
+
+		cfg := &config.Config{
+			Version: 1,
+			Layers: []config.Layer{
+				{
+					Name: "config",
+					Path: filepath.Join(root, "internal", "config"),
+					AllowInternalImports: config.ImportRule{
+						Imports: []string{"internal/a11y", "internal/shared/*"},
+					},
+				},
+			},
+		}
+
+		violations, err := Run(cfg, Options{RepoRoot: root})
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if len(violations) != 1 || violations[0].Subject != "github.com/acme/accessible-mcp/internal/httpapi" {
+			t.Fatalf("expected only internal/httpapi violation, got %+v", violations)
+		}
+	})
+
+	t.Run("returns error when allow_internal_imports is active without go.mod", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, filepath.Join(root, "internal", "a11y", "a11y.go"), "package a11y\n")
+
+		cfg := &config.Config{
+			Version: 1,
+			Layers: []config.Layer{
+				{
+					Name:                 "a11y",
+					Path:                 filepath.Join(root, "internal", "a11y"),
+					AllowInternalImports: config.ImportRule{Imports: []string{}},
+				},
+			},
+		}
+
+		_, err := Run(cfg, Options{RepoRoot: root})
+		if err == nil || !strings.Contains(err.Error(), "allow_internal_imports") {
+			t.Fatalf("expected error for missing go.mod with allow_internal_imports, got %v", err)
+		}
+	})
+}
+
+func TestIgnoreTestsScoping(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "internal", "domain", "domain.go"), "package domain\n\nimport \"context\"\n")
+	writeTestFile(t, filepath.Join(root, "internal", "domain", "domain_test.go"), "package domain\n\nimport \"net/http/httptest\"\n")
+	writeTestFile(t, filepath.Join(root, "internal", "strict", "strict.go"), "package strict\n\nimport \"context\"\n")
+	writeTestFile(t, filepath.Join(root, "internal", "strict", "strict_test.go"), "package strict\n\nimport \"net/http/httptest\"\n")
+
+	t.Run("default skips test files", func(t *testing.T) {
+		cfg := &config.Config{
+			Version: 1,
+			Layers: []config.Layer{
+				{
+					Name:          "domain",
+					Path:          filepath.Join(root, "internal", "domain"),
+					ForbidImports: config.ImportRule{Imports: []string{"net/http"}},
+				},
+			},
+		}
+		violations, err := Run(cfg, Options{RepoRoot: root})
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if len(violations) != 0 {
+			t.Fatalf("expected no violations by default, got %+v", violations)
+		}
+	})
+
+	t.Run("global ignore_tests false checks test files while per-layer true overrides", func(t *testing.T) {
+		cfg := &config.Config{
+			Version:     1,
+			IgnoreTests: boolPtr(false),
+			Layers: []config.Layer{
+				{
+					Name:          "domain",
+					Path:          filepath.Join(root, "internal", "domain"),
+					IgnoreTests:   boolPtr(true),
+					ForbidImports: config.ImportRule{Imports: []string{"net/http"}},
+				},
+				{
+					Name:          "strict",
+					Path:          filepath.Join(root, "internal", "strict"),
+					ForbidImports: config.ImportRule{Imports: []string{"net/http"}},
+				},
+			},
+		}
+
+		violations, err := Run(cfg, Options{RepoRoot: root})
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if len(violations) != 1 || violations[0].Scope != "strict" || !strings.HasSuffix(violations[0].File, "strict_test.go") {
+			t.Fatalf("expected single violation in strict_test.go, got %+v", violations)
+		}
+
+		// Also verify in filtered mode.
+		violations, err = Run(cfg, Options{
+			RepoRoot: root,
+			Files: []string{
+				filepath.Join(root, "internal", "domain", "domain_test.go"),
+				filepath.Join(root, "internal", "strict", "strict_test.go"),
+			},
+		})
+		if err != nil {
+			t.Fatalf("Run filtered: %v", err)
+		}
+		if len(violations) != 1 || violations[0].Scope != "strict" {
+			t.Fatalf("expected single violation in filtered mode, got %+v", violations)
+		}
+	})
+
+	t.Run("per-layer ignore_tests false overrides global true", func(t *testing.T) {
+		cfg := &config.Config{
+			Version:     1,
+			IgnoreTests: boolPtr(true),
+			Layers: []config.Layer{
+				{
+					Name:          "domain",
+					Path:          filepath.Join(root, "internal", "domain"),
+					ForbidImports: config.ImportRule{Imports: []string{"net/http"}},
+				},
+				{
+					Name:          "strict",
+					Path:          filepath.Join(root, "internal", "strict"),
+					IgnoreTests:   boolPtr(false),
+					ForbidImports: config.ImportRule{Imports: []string{"net/http"}},
+				},
+			},
+		}
+
+		violations, err := Run(cfg, Options{RepoRoot: root})
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if len(violations) != 1 || violations[0].Scope != "strict" {
+			t.Fatalf("expected single violation in strict, got %+v", violations)
+		}
+	})
+}
+
+type mockLangAnalyzer struct {
+	modulePath string
+	imports    map[string][]lang.Import
+}
+
+func (m mockLangAnalyzer) Name() string       { return "mock" }
+func (m mockLangAnalyzer) ModulePath() string { return m.modulePath }
+func (m mockLangAnalyzer) SkipDirs() []string { return []string{"node_modules", ".*"} }
+func (m mockLangAnalyzer) IsSourceFile(p string) bool {
+	return strings.HasSuffix(p, ".mock")
+}
+func (m mockLangAnalyzer) IsTestFile(p string) bool {
+	return strings.HasSuffix(p, ".test.mock")
+}
+func (m mockLangAnalyzer) ParseImports(p string) ([]lang.Import, error) {
+	return m.imports[filepath.Base(p)], nil
+}
+
+func TestPluggableLangAnalyzerSeam(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "src", "app.mock"), "mock source")
+	writeTestFile(t, filepath.Join(root, "src", "app.test.mock"), "mock test")
+	writeTestFile(t, filepath.Join(root, "src", "node_modules", "dep.mock"), "ignored")
+
+	analyzer := mockLangAnalyzer{
+		modulePath: "@acme/app",
+		imports: map[string][]lang.Import{
+			"app.mock":      {{Path: "@acme/app/internal/secret", Line: 2, Col: 1}},
+			"app.test.mock": {{Path: "forbidden/pkg", Line: 1, Col: 1}},
+			"dep.mock":      {{Path: "forbidden/pkg", Line: 1, Col: 1}},
+		},
+	}
+
+	cfg := &config.Config{
+		Version: 1,
+		Layers: []config.Layer{
+			{
+				Name:                 "src",
+				Path:                 filepath.Join(root, "src"),
+				ForbidImports:        config.ImportRule{Imports: []string{"forbidden/pkg"}},
+				AllowInternalImports: config.ImportRule{Imports: []string{}},
+				RequireFiles:         config.FileRule{Files: []string{"README.md"}},
+			},
+		},
+	}
+
+	violations, err := Run(cfg, Options{Analyzer: analyzer})
+	if err != nil {
+		t.Fatalf("Run with mock analyzer: %v", err)
+	}
+	if len(violations) != 2 {
+		t.Fatalf("expected 2 violations (allow_internal_imports + require_files), got %+v", violations)
+	}
+	if violations[0].Rule != RuleAllowInternalImports || violations[0].Subject != "@acme/app/internal/secret" {
+		t.Errorf("violation[0] = %+v, want allow_internal_imports", violations[0])
+	}
+	if violations[1].Rule != RuleRequireFiles || violations[1].Subject != "README.md" {
+		t.Errorf("violation[1] = %+v, want require_files", violations[1])
+	}
 }

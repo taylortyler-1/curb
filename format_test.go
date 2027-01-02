@@ -275,3 +275,45 @@ func TestResolveToolVersion(t *testing.T) {
 		t.Fatalf("got %q, want dev", got)
 	}
 }
+
+func TestFormatAllowInternalImports(t *testing.T) {
+	violations := []rules.Violation{
+		{
+			Scope:   "config",
+			Rule:    rules.RuleAllowInternalImports,
+			Subject: "github.com/example/app/internal/httpapi",
+			Message: `[config] internal import "github.com/example/app/internal/httpapi" is not in allow_internal_imports`,
+			File:    "internal/config/config.go",
+			Line:    4,
+			Col:     2,
+			FixHint: "Keep config independent of httpapi.",
+		},
+	}
+
+	var jsonOut, errBuf bytes.Buffer
+	if err := writeFormattedViolations(formatJSON, "0.2.0-test", violations, &jsonOut, &errBuf); err != nil {
+		t.Fatalf("json format: %v", err)
+	}
+	var parsed jsonOutput
+	if err := json.Unmarshal(jsonOut.Bytes(), &parsed); err != nil {
+		t.Fatalf("unmarshal json: %v", err)
+	}
+	if len(parsed.Violations) != 1 || parsed.Violations[0].Import != "github.com/example/app/internal/httpapi" || parsed.Violations[0].Rule != rules.RuleAllowInternalImports {
+		t.Fatalf("unexpected json violations: %+v", parsed.Violations)
+	}
+
+	var sarifOut bytes.Buffer
+	if err := writeFormattedViolations(formatSARIF, "0.2.0-test", violations, &sarifOut, &errBuf); err != nil {
+		t.Fatalf("sarif format: %v", err)
+	}
+	var sarif sarifLog
+	if err := json.Unmarshal(sarifOut.Bytes(), &sarif); err != nil {
+		t.Fatalf("unmarshal sarif: %v", err)
+	}
+	if len(sarif.Runs) != 1 || len(sarif.Runs[0].Tool.Driver.Rules) != 1 {
+		t.Fatalf("unexpected sarif rules: %+v", sarif)
+	}
+	if got := sarif.Runs[0].Tool.Driver.Rules[0].ShortDescription.Text; !strings.Contains(got, "module-internal") {
+		t.Fatalf("unexpected sarif description: %q", got)
+	}
+}

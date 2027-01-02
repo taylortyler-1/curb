@@ -4,15 +4,20 @@ layers:
     path: internal/config
     forbid_imports:
       imports:
+        - internal/lang
         - internal/rules
         - internal/scaffold
         - os/exec
-      fix_hint: "The config package should only parse and validate YAML and have no dependencies on rules, scaffold, or exec."
+      fix_hint: "The config package should only parse and validate YAML and have no dependencies on lang, rules, scaffold, or exec."
+    allow_internal_imports:
+      imports: []
+      fix_hint: "internal/config is a leaf package and must not import other internal packages."
     allow_imports:
       imports:
         - fmt
         - go.yaml.in/yaml/v4
         - os
+        - path
         - path/filepath
         - strings
       fix_hint: "Keep internal/config minimal: only approved stdlib packages and go.yaml.in/yaml/v4 are allowed."
@@ -21,6 +26,40 @@ layers:
         - "*_test.go"
       fix_hint: "Every package under internal/config must have unit tests (*_test.go)."
 
+  - name: lang
+    path: internal/lang
+    forbid_imports:
+      imports:
+        - internal/config
+        - internal/git
+        - internal/rules
+        - internal/scaffold
+        - os/exec
+      fix_hint: "Language analyzers must stay independent of config, git, rules, scaffold, and os/exec."
+    allow_internal_imports:
+      imports:
+        - internal/lang
+      fix_hint: "Language analyzer implementations may only import internal/lang."
+    allow_imports:
+      imports:
+        - bufio
+        - bytes
+        - errors
+        - fmt
+        - go/ast
+        - go/parser
+        - go/token
+        - internal/lang
+        - os
+        - path/filepath
+        - strconv
+        - strings
+      fix_hint: "Keep internal/lang packages minimal: only approved stdlib packages and internal/lang are allowed."
+    require_files:
+      files:
+        - "*_test.go"
+      fix_hint: "Every package under internal/lang must have unit tests (*_test.go)."
+
   - name: rules
     path: internal/rules
     forbid_imports:
@@ -28,22 +67,25 @@ layers:
         - internal/scaffold
         - os/exec
       fix_hint: "Rule checks must stay pure and not depend on scaffold or os/exec."
+    allow_internal_imports:
+      imports:
+        - internal/config
+        - internal/lang/...
+      fix_hint: "internal/rules may only import internal/config and internal/lang packages."
     allow_imports:
       imports:
         - errors
         - fmt
-        - github.com/taylortyler-1/curb/internal/config
-        - go/ast
-        - go/parser
-        - go/token
+        - internal/config
+        - internal/lang/...
         - io/fs
         - os
+        - path
         - path/filepath
         - slices
         - sort
-        - strconv
         - strings
-      fix_hint: "Keep internal/rules self-contained: only approved stdlib packages and internal/config are allowed."
+      fix_hint: "Keep internal/rules language-agnostic: delegate Go parsing to internal/lang and import only approved stdlib packages, internal/config, and internal/lang."
     require_files:
       files:
         - "*_test.go"
@@ -54,9 +96,13 @@ layers:
     forbid_imports:
       imports:
         - internal/config
+        - internal/lang
         - internal/rules
         - os/exec
-      fix_hint: "The scaffold package should only write starter files and stay independent of config, rules, and exec."
+      fix_hint: "The scaffold package should only write starter files and stay independent of config, lang, rules, and exec."
+    allow_internal_imports:
+      imports: []
+      fix_hint: "internal/scaffold is a leaf package and must not import other internal packages."
     allow_imports:
       imports:
         - errors
@@ -76,9 +122,13 @@ layers:
     forbid_imports:
       imports:
         - internal/config
+        - internal/lang
         - internal/rules
         - internal/scaffold
-      fix_hint: "The git package should only shell out to git for file lists and stay independent of config, rules, and scaffold."
+      fix_hint: "The git package should only shell out to git for file lists and stay independent of config, lang, rules, and scaffold."
+    allow_internal_imports:
+      imports: []
+      fix_hint: "internal/git is a leaf package and must not import other internal packages."
     allow_imports:
       imports:
         - fmt

@@ -508,3 +508,147 @@ guards:
 		}
 	})
 }
+
+func TestLoadAllowInternalImports(t *testing.T) {
+	t.Run("shorthand list and empty list", func(t *testing.T) {
+		cfg, err := loadFromString(t, `version: 1
+layers:
+  - name: a11y
+    path: internal/a11y
+    allow_internal_imports: []
+    fix_hint: "Keep a11y pure."
+  - name: config
+    path: internal/config
+    allow_internal_imports:
+      - internal/a11y
+      - internal/shared/*
+  - name: mapped
+    path: internal/mapped
+    allow_internal_imports:
+      imports:
+        - internal/a11y/...
+      fix_hint: "Only internal/a11y is allowed."
+      severity: warn
+  - name: omitted
+    path: internal/omitted
+`)
+		if err != nil {
+			t.Fatalf("Load returned error: %v", err)
+		}
+
+		if !cfg.Layers[0].AllowInternalImports.IsActive() || len(cfg.Layers[0].AllowInternalImports.Imports) != 0 {
+			t.Fatalf("expected active empty allow_internal_imports on a11y, got %+v", cfg.Layers[0].AllowInternalImports)
+		}
+		if !cfg.Layers[1].AllowInternalImports.IsActive() || !reflect.DeepEqual(cfg.Layers[1].AllowInternalImports.Imports, []string{"internal/a11y", "internal/shared/*"}) {
+			t.Fatalf("unexpected allow_internal_imports on config: %+v", cfg.Layers[1].AllowInternalImports)
+		}
+		if !cfg.Layers[2].AllowInternalImports.IsActive() || cfg.Layers[2].AllowInternalImports.FixHint != "Only internal/a11y is allowed." || cfg.Layers[2].AllowInternalImports.Severity != SeverityWarn {
+			t.Fatalf("unexpected allow_internal_imports on mapped: %+v", cfg.Layers[2].AllowInternalImports)
+		}
+		if cfg.Layers[3].AllowInternalImports.IsActive() {
+			t.Fatalf("expected omitted allow_internal_imports to be inactive")
+		}
+	})
+
+	t.Run("rejects invalid import patterns across import rules", func(t *testing.T) {
+		_, err := loadFromString(t, `version: 1
+layers:
+  - name: domain
+    path: internal/domain
+    forbid_imports:
+      - "*"
+      - "github.com/foo/[bad"
+    allow_imports:
+      - "/*"
+    allow_internal_imports:
+      imports:
+        - ""
+        - "..."
+        - "internal/[unclosed"
+      severity: nope
+`)
+		if err == nil {
+			t.Fatal("expected validation error, got nil")
+		}
+		for _, want := range []string{
+			`forbid_imports[0] "*" is not a valid import pattern`,
+			`forbid_imports[1] "github.com/foo/[bad" is not a valid import pattern`,
+			`allow_imports[0] "/*" is not a valid import pattern`,
+			`allow_internal_imports[0] must not be empty`,
+			`allow_internal_imports[1] "..." is not a valid import pattern`,
+			`allow_internal_imports[2] "internal/[unclosed" is not a valid import pattern`,
+			`allow_internal_imports: invalid severity "nope"`,
+		} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error %q missing substring %q", err.Error(), want)
+			}
+		}
+	})
+}
+
+func TestIgnoreTestsConfigAndPrecedence(t *testing.T) {
+	t.Run("defaults to true when unset", func(t *testing.T) {
+		cfg, err := loadFromString(t, `version: 1
+layers:
+  - name: domain
+    path: internal/domain
+`)
+		if err != nil {
+			t.Fatalf("Load returned error: %v", err)
+		}
+		if cfg.IgnoreTests != nil || cfg.Layers[0].IgnoreTests != nil {
+			t.Fatalf("expected nil pointers when unset")
+		}
+		if !cfg.ShouldIgnoreTests(cfg.Layers[0]) {
+			t.Fatal("expected ShouldIgnoreTests to default to true")
+		}
+	})
+
+	t.Run("global and per-layer overrides", func(t *testing.T) {
+		cfg, err := loadFromString(t, `version: 1
+ignore_tests: false
+layers:
+  - name: inherits_global
+    path: internal/a
+  - name: overrides_true
+    path: internal/b
+    ignore_tests: true
+  - name: explicit_false
+    path: internal/c
+    ignore_tests: false
+`)
+		if err != nil {
+			t.Fatalf("Load returned error: %v", err)
+		}
+		if cfg.ShouldIgnoreTests(cfg.Layers[0]) {
+			t.Error("expected inherits_global to inherit global ignore_tests: false")
+		}
+		if !cfg.ShouldIgnoreTests(cfg.Layers[1]) {
+			t.Error("expected overrides_true to override global ignore_tests: false with true")
+		}
+		if cfg.ShouldIgnoreTests(cfg.Layers[2]) {
+			t.Error("expected explicit_false to be false")
+		}
+	})
+
+	t.Run("per-layer false overrides global true", func(t *testing.T) {
+		cfg, err := loadFromString(t, `version: 1
+ignore_tests: true
+layers:
+  - name: skips
+    path: internal/a
+  - name: checks_tests
+    path: internal/b
+    ignore_tests: false
+`)
+		if err != nil {
+			t.Fatalf("Load returned error: %v", err)
+		}
+		if !cfg.ShouldIgnoreTests(cfg.Layers[0]) {
+			t.Error("expected skips to inherit global ignore_tests: true")
+		}
+		if cfg.ShouldIgnoreTests(cfg.Layers[1]) {
+			t.Error("expected checks_tests to override global ignore_tests: true with false")
+		}
+	})
+}

@@ -124,7 +124,7 @@ What it checks:
 - Valid YAML syntax, exactly one document, no duplicate keys, and no unknown fields.
 - Supported `version` (`1`).
 - At least one layer, with required non-empty `name` and `path` and no duplicate layer names.
-- Non-empty `forbid_imports` / `allow_imports` entries (and valid `allow_imports` patterns).
+- Non-empty, valid `forbid_imports`, `allow_imports`, and `allow_internal_imports` patterns (including `*` globs and `/...` subtrees).
 - Non-empty, syntactically valid `require_files` glob patterns.
 
 What to expect:
@@ -193,20 +193,26 @@ If `curb` is pinned in `go.mod` via `go get -tool`, replace `go run github.com/t
 
 ## Rules
 
-Each entry under `layers` in `curb.yaml` has a `name`, a `path`, an optional layer-level `fix_hint`, and one or more of the rules below. If a layer's `path` does not exist yet, curb skips it instead of failing.
+Each entry under `layers` in `curb.yaml` has a `name`, a `path`, an optional layer-level `fix_hint`, an optional `ignore_tests` boolean, and one or more of the rules below. If a layer's `path` does not exist yet, curb skips it instead of failing.
 
 Every rule supports two YAML forms:
 
 - **Shorthand list** (inherits the layer's `fix_hint`)
 - **Per-rule mapping** with rule-specific fields (`imports` for import rules, `files` for `require_files`, and an optional per-rule `fix_hint` that overrides the layer-level `fix_hint`)
 
+### Import Patterns & Test-File Scoping
+
+- **`go.mod`-relative paths:** When `go.mod` is present in the repository root, you can write concise module-relative paths such as `internal/browser`, `internal/domain/...`, `internal/*`, or `.` instead of repeating your full `github.com/<owner>/<repo>/...` module path.
+- **Wildcards & subtrees:** Across `forbid_imports`, `allow_imports`, and `allow_internal_imports`, append `/*` to match all subpackages under a prefix (for example, `github.com/chromedp/*` covers `chromedp`, `cdproto`, and `cdproto/dom`), append `/...` to match a package and all of its subpackages, or use `*` globs (via `path.Match`).
+- **Test-file scoping (`ignore_tests`):** By default, import rules skip `*_test.go` files (`ignore_tests: true`). Set `ignore_tests: false` globally at the top level of `curb.yaml` to enforce import rules on test files too, and override per layer with `ignore_tests: true` (for example, when a layer forbids `net/http` in production code while its tests legitimately use `net/http/httptest`) or `ignore_tests: false`.
+
 ### `forbid_imports`
 
 Stops packages in a layer from importing packages they should not depend on.
 
-- Walks `.go` files under the layer's `path`, skipping `*_test.go` files as well as subdirectories named `testdata`, `vendor`, or starting with `.` or `_`.
+- Walks `.go` files under the layer's `path` (honoring `ignore_tests` and skipping subdirectories named `testdata`, `vendor`, or starting with `.` or `_`).
 - Parses only the `import` block of each file (`go/parser` in imports-only mode), so it stays fast.
-- Flags an import if it matches a forbidden entry directly (e.g., `net/http`), as a subpackage (e.g., `net/http/httptest`), or as a path segment inside a longer import path (e.g., `internal/rules` inside `github.com/you/app/internal/rules`).
+- Flags an import if it matches a forbidden entry directly (e.g., `net/http`), as a subpackage (e.g., `net/http/httptest`), via wildcards (e.g., `github.com/chromedp/*`, `internal/*`), via `go.mod`-relative paths, or as a path segment inside a longer import path.
 
 Example output:
 
@@ -219,8 +225,8 @@ internal/domain/user.go:4:2: [domain] forbidden import "database/sql"
 
 Restricts packages in a layer to an explicit allowlist of imports—useful when a denylist would keep growing.
 
-- Walks `.go` files under the layer's `path`, skipping `*_test.go` files as well as subdirectories named `testdata`, `vendor`, or starting with `.` or `_`, using `go/parser` in imports-only mode.
-- Matches exact import paths by default (e.g., `os` allows `os`, not `os/exec`). Append `/...` to allow a package and all of its subpackages (e.g., `github.com/you/app/internal/domain/...`). Unlike `forbid_imports`, it never does substring or path-segment matching.
+- Walks `.go` files under the layer's `path` (honoring `ignore_tests` and skipping `testdata`, `vendor`, `.*`, and `_*` subdirectories) using `go/parser` in imports-only mode.
+- Matches exact import paths by default (e.g., `os` allows `os`, not `os/exec`), plus `go.mod`-relative paths, `/*` subpackage wildcards, `/...` subtrees (e.g., `internal/domain/...`), and `*` globs. Unlike `forbid_imports`, it never does arbitrary substring or path-segment matching.
 - An explicit empty allowlist (`allow_imports: []` or `imports: []`) flags every import in the layer; omitting the rule (or setting it to `null`) disables it.
 - Can be combined with `forbid_imports` on the same layer (for example, allow a package tree while forbidding a specific subpackage).
 
@@ -229,6 +235,21 @@ Example output:
 ```text
 internal/domain/user.go:4:2: [domain] import "database/sql" is not in allow_imports
   Fix: Domain packages may only import approved stdlib and domain packages.
+```
+
+### `allow_internal_imports`
+
+Default-deny allowlist scoped strictly to module-internal imports resolved from `go.mod`, leaving stdlib and third-party imports separate. Adding a new `internal/<pkg>` immediately fails any layer whose `allow_internal_imports` does not permit it.
+
+- Supports shorthand lists (`allow_internal_imports: []` for pure leaf layers, or `allow_internal_imports: [internal/a11y]`) and per-rule mappings (`imports`, `fix_hint`).
+- Supports `go.mod`-relative paths, full module paths, `/*` wildcards, `/...` subtrees, and `*` globs.
+- Requires a `go.mod` file at the repository root to identify module-internal imports.
+
+Example output:
+
+```text
+internal/config/config.go:5:2: [config] internal import "github.com/you/app/internal/httpapi" is not in allow_internal_imports
+  Fix: internal/config may only import internal/a11y.
 ```
 
 ### `require_files`
@@ -253,20 +274,21 @@ internal/features/billing: [features] missing required file "*_test.go"
 
 ```yaml
 version: 1
+ignore_tests: false # Enforce import boundaries in *_test.go by default...
 layers:
   - name: domain
     path: internal/domain
+    ignore_tests: true # ...except domain tests, which may use net/http/httptest
     forbid_imports:
       imports:
         - database/sql
         - net/http
-      fix_hint: "Keep transport and database details out of internal/domain."
-    allow_imports:
+        - github.com/chromedp/*
+      fix_hint: "Keep transport, browser, and database details out of internal/domain."
+    allow_internal_imports:
       imports:
-        - context
-        - errors
-        - github.com/you/app/internal/domain/...
-      fix_hint: "Domain packages may only import approved stdlib and domain packages."
+        - internal/domain/...
+      fix_hint: "Domain packages may only import other internal/domain packages."
 
   - name: features
     path: internal/features
